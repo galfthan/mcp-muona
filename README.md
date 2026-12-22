@@ -100,6 +100,7 @@ kept out of unencrypted backups (`chmod 700`).
 - **share_shopping_list / claim_shared_shopping_list** — move lists between the phone and Muona with share links (`https://s-ostoslista.fi/liity/<id>`); see [S-ostoslista lists and sharing](#s-ostoslista-lists-and-sharing).
 - **sync_receipts** — Downloads receipts into the local SQLite purchase-history database (`data/receipts.sqlite`, `MUONA_DB_PATH`).
 - **search_purchases** — Searches the local purchase history by item name, date range, store and account (no network).
+- **get_purchased_items** — Everything bought between two dates in one call, from the local purchase history (no network): one row per product (times and weeks bought, quantity, total, first and last date) or every line, for one account or all. Up to 1,000 rows at a time; it always says what is left out.
 - **purchase_history_stats** — Local history coverage: receipt/item counts, date range, totals, also per account.
 - **configure_auto_sync / auto_sync_status** — Turn the background receipt sync on or off, change how often and at which hours it runs, and see when it last ran and when it runs next.
 - **get_coupons** — Your personalised S-Etukortti coupons and offers. Prices are read from the coupon text, and whether you have already used a coupon is a guess based on the local purchase history, so run `sync_receipts` first.
@@ -150,6 +151,11 @@ details not yet stored are downloaded.
 **Using it.** `search_purchases` finds purchases by product name, date range and store,
 and `purchase_history_stats` shows how much history there is. `get_coupons` uses the
 history to guess which coupons you have already used.
+
+`get_purchased_items` is for questions about a whole period, such as what you buy every week
+and what only now and then. Deposits, web shop delivery, packaging and picking, and separate
+discounts are summed apart from the products, and a returned product lowers that product's
+sums. Receipts have no product ids, so products are joined only by the exact same name.
 
 **Receipt parsing.** Each receipt's text is split into product lines and checked against
 the receipt total (the `parser_ok` column); grocery, fuel-pump and EV-charging receipts
