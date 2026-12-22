@@ -155,7 +155,7 @@ export function resolveDbPath(): string {
 
 let db: Database | null = null;
 
-function getDb(): Database {
+export function getDb(): Database {
 	if (db) return db;
 
 	const path = resolveDbPath();

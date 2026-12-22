@@ -1,0 +1,247 @@
+// Everything bought in a period, as lines or summed per product. Reads the local
+// database only.
+
+import * as z from "zod/v4";
+import { finnishDay, shiftDate } from "../date-range.ts";
+import { getDb } from "./receipts-db.ts";
+
+export type PeriodQuery = {
+	// Both inclusive, YYYY-MM-DD, days in Finnish time.
+	startDate: string;
+	endDate: string;
+	account?: string;
+};
+
+export type PurchasedLine = {
+	date: string;
+	receiptId: string;
+	account: string;
+	store: string;
+	// product, deposit, delivery, packaging, fee or discount.
+	kind: string;
+	name: string;
+	quantity: number | null;
+	unit: string | null;
+	total: number;
+};
+
+export type PurchasesInPeriod = {
+	purchases: number;
+	total: number;
+	firstDate: string | null;
+	lastDate: string | null;
+	// Known from a list, but their lines have not been downloaded.
+	withoutLines: { count: number; total: number };
+	// Their lines do not add up to their total; `difference` is the lines' excess.
+	mismatched: { count: number; difference: number };
+	// Oldest first, as printed within a purchase.
+	lines: PurchasedLine[];
+};
+
+export type ProductTotal = {
+	name: string;
+	times: number;
+	weeks: number;
+	quantities: Record<string, number>;
+	total: number;
+	firstDate: string;
+	lastDate: string;
+};
+
+const PurchaseRowSchema = z.object({
+	receipt_id: z.string(),
+	account: z.string(),
+	place_of_business_name: z.string(),
+	transaction_start: z.string(),
+	total_amount: z.number(),
+	detail_fetched_at: z.string().nullable(),
+});
+type PurchaseRow = z.infer<typeof PurchaseRowSchema>;
+
+const LineRowSchema = z.object({
+	receipt_id: z.string(),
+	name: z.string(),
+	total: z.number(),
+	quantity: z.number().nullable(),
+	unit: z.string().nullable(),
+	notes: z
+		.string()
+		.nullable()
+		.transform((raw) => (raw === null ? [] : z.array(z.string()).parse(JSON.parse(raw)))),
+});
+type LineRow = z.infer<typeof LineRowSchema>;
+
+const cents = (euros: number): number => Math.round(euros * 100) / 100;
+export const sumEuros = (amounts: number[]): number =>
+	cents(amounts.reduce((sum, amount) => sum + amount, 0));
+
+const DEPOSIT = /^PANTT?I?(\s|$)|(PULLO|TÖLKKI|PANTTI|KORI).*PALAUTUS|PALAUTUS.*(PULLO|TÖLKKI)/i;
+const DISCOUNT = /^(%|KAMPANJA|KUPONKI)|ALENNUS|RABATT|ETU$/i;
+
+// A charge only a web shop order has, e.g. "VERKKOK.PAKKAUSMATERIAALIMAKSU".
+// Not "VERKKOKASSI", which is a bag.
+const WEB_SHOP_CHARGE = /^VERKKOK(\.|\s|AUP)/i;
+
+// What the web shop charges for an order beside the goods, as a receipt prints it.
+function chargeOf(name: string): string | null {
+	const webShop = WEB_SHOP_CHARGE.test(name);
+	if (webShop && /PAKKAUS/i.test(name)) return "packaging";
+	if (/^(KOTIIN)?KULJETUS(MAKSU)?$|TOIMITUSMAKSU/i.test(name)) return "delivery";
+	if (webShop && /KULJETUS|TOIMITUS/i.test(name)) return "delivery";
+	return (webShop && /MAKSU/i.test(name)) || /KERÄILYMAKSU/i.test(name) ? "fee" : null;
+}
+
+// A printed receipt does not say what a line is. Only the wordings of deposits,
+// web shop charges and discounts are told apart; any other negative line is a
+// returned product.
+function kindOf(row: LineRow): string {
+	if (DEPOSIT.test(row.name)) return "deposit";
+	const charge = chargeOf(row.name);
+	if (charge) return charge;
+	return row.total < 0 && DISCOUNT.test(row.name) ? "discount" : "product";
+}
+
+const MULTI_BUY = /^TASAERÄ(?:\s+(\d+)\s*KPL)?/i;
+
+// A multi-buy line is named after the offer ("TASAERÄ 2 KPL / 3,00 €"), and what
+// was bought is in its notes. One product gets its own name; several share a
+// price that cannot be divided, so they stay together under all their names.
+function namedAfterProducts(row: LineRow): Pick<LineRow, "name" | "quantity" | "unit"> {
+	const offer = MULTI_BUY.exec(row.name);
+	const printed = row.notes
+		.filter((note) => !DISCOUNT.test(note))
+		.map((note) => note.replace(/\s{2,}-?\d+[.,]\d{2}$/, ""));
+	const products = [...new Set(printed)].sort();
+	const [only] = products;
+	if (!offer || only === undefined) return row;
+	const pieces = offer[1] ? Number(offer[1]) : printed.length;
+	if (products.length > 1) {
+		return { name: `TASAERÄ: ${products.join(" + ")}`, quantity: pieces, unit: "KPL" };
+	}
+	return row.quantity === null
+		? { name: only, quantity: pieces, unit: "KPL" }
+		: { name: only, quantity: row.quantity, unit: row.unit };
+}
+
+function toLine(row: LineRow, purchase: PurchaseRow): PurchasedLine {
+	const kind = kindOf(row);
+	const { name, quantity, unit } = namedAfterProducts(row);
+	// A line without a quantity is one piece.
+	const amount = kind === "product" ? (quantity ?? 1) : quantity;
+	return {
+		date: finnishDay(purchase.transaction_start),
+		receiptId: purchase.receipt_id,
+		account: purchase.account,
+		store: purchase.place_of_business_name,
+		kind,
+		name,
+		quantity: amount !== null && row.total < 0 ? -Math.abs(amount) : amount,
+		unit: amount === null ? null : (unit?.toUpperCase() ?? "KPL"),
+		total: row.total,
+	};
+}
+
+// The lines' excess over the total of each purchase where they differ. The
+// stored parser_ok compares only the printed total, so the lines are added up
+// here.
+function mismatchesOf(purchases: PurchaseRow[], lines: PurchasedLine[]): number[] {
+	const sums = new Map<string, number>();
+	for (const { receiptId, total } of lines) {
+		sums.set(receiptId, (sums.get(receiptId) ?? 0) + total);
+	}
+	return purchases.flatMap((row) => {
+		if (row.detail_fetched_at === null) return [];
+		const difference = cents((sums.get(row.receipt_id) ?? 0) - row.total_amount);
+		return difference === 0 ? [] : [difference];
+	});
+}
+
+export function readPurchases(query: PeriodQuery): PurchasesInPeriod {
+	// A day wider at both ends than asked, then cut by the Finnish day: a stored
+	// timestamp may carry another offset.
+	const where = `r.transaction_start >= ?1 AND r.transaction_start < ?2
+		AND (?3 IS NULL OR r.account = ?3)`;
+	const params = [
+		shiftDate(query.startDate, -1),
+		shiftDate(query.endDate, 2),
+		query.account ?? null,
+	];
+	const purchases = getDb()
+		.query(
+			`SELECT r.* FROM receipts r
+			 WHERE ${where} ORDER BY r.transaction_start, r.receipt_id`,
+		)
+		.all(...params)
+		.map((row) => PurchaseRowSchema.parse(row))
+		.filter((row) => {
+			const day = finnishDay(row.transaction_start);
+			return day >= query.startDate && day <= query.endDate;
+		});
+	const missing = purchases.filter((row) => row.detail_fetched_at === null);
+	const byId = new Map(purchases.map((row) => [row.receipt_id, row]));
+	const lines = getDb()
+		.query(
+			`SELECT ri.* FROM receipt_items ri JOIN receipts r ON r.receipt_id = ri.receipt_id
+			 WHERE ${where} ORDER BY r.transaction_start, r.receipt_id, ri.line_no`,
+		)
+		.all(...params)
+		.flatMap((raw) => {
+			const row = LineRowSchema.parse(raw);
+			const purchase = byId.get(row.receipt_id);
+			return purchase ? [toLine(row, purchase)] : [];
+		});
+	const mismatches = mismatchesOf(purchases, lines);
+	const days = purchases.map((row) => finnishDay(row.transaction_start)).sort();
+	return {
+		purchases: purchases.length,
+		total: sumEuros(purchases.map((row) => row.total_amount)),
+		firstDate: days[0] ?? null,
+		lastDate: days.at(-1) ?? null,
+		withoutLines: {
+			count: missing.length,
+			total: sumEuros(missing.map((row) => row.total_amount)),
+		},
+		mismatched: { count: mismatches.length, difference: sumEuros(mismatches) },
+		lines,
+	};
+}
+
+// The Monday of a day's week.
+export function weekOf(date: string): string {
+	return shiftDate(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
+}
+
+// Receipts carry no product ids, so only an equal name is one product.
+export function totalsPerProduct(lines: PurchasedLine[]): ProductTotal[] {
+	const groups = new Map<string, PurchasedLine[]>();
+	for (const line of lines) {
+		if (line.kind !== "product") continue;
+		const group = groups.get(line.name);
+		if (group) group.push(line);
+		else groups.set(line.name, [line]);
+	}
+	return [...groups]
+		.map(([name, group]) => productTotal(name, group))
+		.sort((a, b) => b.times - a.times || b.total - a.total || (a.name < b.name ? -1 : 1));
+}
+
+function productTotal(name: string, group: PurchasedLine[]): ProductTotal {
+	const bought = group.filter(({ total }) => total >= 0);
+	// A return lowers the sums but is no time the product was bought; one bought
+	// before the period leaves only itself to date the row by.
+	const dates = (bought.length > 0 ? bought : group).map(({ date }) => date).sort();
+	const quantities: Record<string, number> = {};
+	for (const { quantity, unit } of group) {
+		if (quantity === null || unit === null) continue;
+		quantities[unit] = Math.round(((quantities[unit] ?? 0) + quantity) * 1000) / 1000;
+	}
+	return {
+		name,
+		times: new Set(bought.map(({ receiptId }) => receiptId)).size,
+		weeks: new Set(bought.map(({ date }) => weekOf(date))).size,
+		quantities,
+		total: sumEuros(group.map(({ total }) => total)),
+		firstDate: dates[0] ?? "",
+		lastDate: dates.at(-1) ?? "",
+	};
+}

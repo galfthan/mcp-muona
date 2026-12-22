@@ -58,3 +58,21 @@ export function shiftDate(date: string, days: number): string {
 		day: shifted.getUTCDate(),
 	});
 }
+
+// The Helsinki calendar date of an instant.
+export function helsinkiDateOf(instant: Date): string {
+	return new Intl.DateTimeFormat("en-CA", {
+		timeZone: "Europe/Helsinki",
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+	}).format(instant);
+}
+
+// The Helsinki day of a stored timestamp. One without an offset is a wall-clock
+// time already.
+export function finnishDay(timestamp: string): string {
+	return /(Z|[+-]\d{2}:?\d{2})$/.test(timestamp.slice(10))
+		? helsinkiDateOf(new Date(timestamp))
+		: timestamp.slice(0, 10);
+}
