@@ -3,8 +3,10 @@
 // S-Etukortti only for the days that can still change instead of re-reading
 // weeks it already has. Kept in the settings table because it must survive
 // restarts: an in-memory value would send every restart back to the fallback.
+// Per account.
 
 import * as z from "zod/v4";
+import { accountSettingKey, MAIN_ACCOUNT } from "../account.ts";
 import { shiftDate } from "../date-range.ts";
 import { logger } from "../logger.ts";
 import { getSetting, setSetting } from "./settings.ts";
@@ -16,9 +18,9 @@ const SyncCoverageSchema = z.object({ through: IsoDateSchema, at: z.iso.datetime
 
 export type SyncCoverage = z.infer<typeof SyncCoverageSchema>;
 
-export function getSyncCoverage(): SyncCoverage | null {
+export function getSyncCoverage(account = MAIN_ACCOUNT): SyncCoverage | null {
 	try {
-		const raw = getSetting(SYNC_COVERAGE_SETTING_KEY);
+		const raw = getSetting(accountSettingKey(SYNC_COVERAGE_SETTING_KEY, account));
 		if (raw === null) return null;
 		const parsed = SyncCoverageSchema.safeParse(JSON.parse(raw));
 		return parsed.success ? parsed.data : null;
@@ -39,17 +41,21 @@ export function recordSyncedRange(
 	range: { startDate: string; endDate: string },
 	today: string,
 	now: Date,
+	account = MAIN_ACCOUNT,
 ): void {
 	try {
 		const end = range.endDate < today ? range.endDate : today;
-		const current = getSyncCoverage();
+		const current = getSyncCoverage(account);
 		if (current === null) {
 			if (end !== today) return;
 		} else if (range.startDate > shiftDate(current.through, 1)) {
 			return;
 		}
 		const through = current !== null && current.through > end ? current.through : end;
-		setSetting(SYNC_COVERAGE_SETTING_KEY, JSON.stringify({ through, at: now.toISOString() }));
+		setSetting(
+			accountSettingKey(SYNC_COVERAGE_SETTING_KEY, account),
+			JSON.stringify({ through, at: now.toISOString() }),
+		);
 		if (current?.through !== through) {
 			logger.info(
 				{ through, previous: current?.through ?? null },
@@ -66,8 +72,9 @@ export function recordSyncedRange(
 export function incrementalSyncRange(
 	today: string,
 	fallbackStart: string,
+	account = MAIN_ACCOUNT,
 ): { startDate: string; endDate: string; basis: "coverage" | "fallback" } {
-	const coverage = getSyncCoverage();
+	const coverage = getSyncCoverage(account);
 	if (coverage === null) return { startDate: fallbackStart, endDate: today, basis: "fallback" };
 	const start = shiftDate(coverage.through, -1);
 	return { startDate: start > today ? today : start, endDate: today, basis: "coverage" };
@@ -79,9 +86,10 @@ export function resolveManualSyncRange(
 	requested: { startDate?: string; endDate?: string },
 	today: string,
 	fallback: { startDate: string; endDate: string },
+	account = MAIN_ACCOUNT,
 ): { startDate: string; endDate: string; basis: "coverage" | "fallback" | "explicit" } {
 	if (requested.startDate === undefined && requested.endDate === undefined) {
-		return incrementalSyncRange(today, fallback.startDate);
+		return incrementalSyncRange(today, fallback.startDate, account);
 	}
 	return {
 		startDate: requested.startDate ?? fallback.startDate,

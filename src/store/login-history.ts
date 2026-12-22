@@ -4,6 +4,7 @@
 // auth. When an automatic re-login later hits an OTP prompt, the SSO lifetime
 // lies between hoursSinceSilentLogin and hoursSinceHumanLogin.
 
+import { accountSettingKey, MAIN_ACCOUNT } from "../account.ts";
 import { getSetting, setSetting } from "./settings.ts";
 
 export type LoginKind = "human" | "silent_sso";
@@ -27,9 +28,9 @@ export function hoursBetween(fromIso: string | null, nowMs: number): number | nu
 	return Math.round(((nowMs - from) / 3_600_000) * 10) / 10;
 }
 
-export function getLoginAges(nowMs = Date.now()): LoginAges {
-	const lastHumanLoginAt = getSetting(KEYS.human);
-	const lastSilentLoginAt = getSetting(KEYS.silent_sso);
+export function getLoginAges(nowMs = Date.now(), account = MAIN_ACCOUNT): LoginAges {
+	const lastHumanLoginAt = getSetting(accountSettingKey(KEYS.human, account));
+	const lastSilentLoginAt = getSetting(accountSettingKey(KEYS.silent_sso, account));
 	return {
 		lastHumanLoginAt,
 		lastSilentLoginAt,
@@ -40,8 +41,12 @@ export function getLoginAges(nowMs = Date.now()): LoginAges {
 
 // Returns the ages as they were just before this login, which is what the
 // caller wants to log ("previous human login was N hours ago").
-export function recordLogin(kind: LoginKind, nowMs = Date.now()): LoginAges {
-	const before = getLoginAges(nowMs);
-	setSetting(KEYS[kind], new Date(nowMs).toISOString());
+export function recordLogin(
+	kind: LoginKind,
+	nowMs = Date.now(),
+	account = MAIN_ACCOUNT,
+): LoginAges {
+	const before = getLoginAges(nowMs, account);
+	setSetting(accountSettingKey(KEYS[kind], account), new Date(nowMs).toISOString());
 	return before;
 }

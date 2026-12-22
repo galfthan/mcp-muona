@@ -1,6 +1,7 @@
 // Seams of the S-group session module. Adapters return plain observations,
 // never Playwright objects, so the core can be driven by scripted fakes.
 
+import type { Logger } from "../../logger.ts";
 import type { LoginAges, LoginKind } from "../../store/login-history.ts";
 
 export type LoginPhase =
@@ -152,4 +153,6 @@ export type SGroupPorts = {
 
 export type SGroupConfig = {
 	keepaliveHours: number;
+	// Default: the root logger. An extra account's lines carry its key.
+	logger?: Logger;
 };

@@ -4,7 +4,7 @@
 // that sessions, tokens or relogins exist.
 
 import * as z from "zod/v4";
-import { logger } from "../../logger.ts";
+import { logger as rootLogger } from "../../logger.ts";
 import { ProfileLockedError } from "../profile-lock.ts";
 import { LOGIN_INSTRUCTIONS, SessionExpiredError } from "./errors.ts";
 import { decideRelogin, type ReloginDecision } from "./gate.ts";
@@ -103,12 +103,14 @@ type Attempt<T> = { kind: "ok"; value: T } | { kind: "unauthorized"; detail: str
 
 export function createSGroupSession(ports: SGroupPorts, cfg: SGroupConfig): SGroupSession {
 	const { site, store, clock, idp } = ports;
-	const lease = createIdpLease(clock);
+	const logger = cfg.logger ?? rootLogger;
+	const lease = createIdpLease(clock, logger);
 	const flow = createLoginFlow({
 		idp,
 		store,
 		clock,
 		lease,
+		logger,
 		verifyLanded,
 		reloginInFlight: () => reloginInFlight,
 		loginCompleted: (by) => {
@@ -123,6 +125,7 @@ export function createSGroupSession(ports: SGroupPorts, cfg: SGroupConfig): SGro
 		store,
 		clock,
 		lease,
+		logger,
 		humanLoginActive: () => flow.humanLoginActive(),
 		handOver: (handover) => flow.handOverCallbackFlow(handover),
 	});

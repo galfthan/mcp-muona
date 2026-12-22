@@ -7,7 +7,7 @@ import {
 	ReceiptDetailResponseSchema,
 	ReceiptsResponseSchema,
 } from "./s-etukortti.ts";
-import { parseScreenSize } from "./s-group/playwright.ts";
+import { parseScreenSize } from "./s-group/browser.ts";
 
 // Fixtures mirror the real api.s-etukortti.fi envelope and field shapes
 // (captured from a sanitized HAR), with synthetic values.

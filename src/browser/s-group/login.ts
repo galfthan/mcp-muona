@@ -5,7 +5,7 @@
 // captcha and strong auth are never automated: the code only feeds in what a
 // human typed.
 
-import { logger } from "../../logger.ts";
+import { type Logger, logger as rootLogger } from "../../logger.ts";
 import type { LoginKind } from "../../store/login-history.ts";
 import { SessionExpiredError } from "./errors.ts";
 import type { IdpLease, LeaseHolder } from "./lease.ts";
@@ -82,6 +82,7 @@ export type LoginFlowDeps = {
 	store: SessionStore;
 	clock: Clock;
 	lease: IdpLease;
+	logger?: Logger;
 	// Confirms a landing through a fresh app-session token; never relogins.
 	verifyLanded(): Promise<{ loggedIn: true } | { loggedIn: false; reason: string }>;
 	reloginInFlight(): Promise<void> | null;
@@ -129,7 +130,7 @@ function isHumanStep(screen: IdpScreen): screen is HumanStepScreen {
 }
 
 export function createLoginFlow(deps: LoginFlowDeps): LoginFlow {
-	const { idp, store, clock, lease } = deps;
+	const { idp, store, clock, lease, logger = rootLogger } = deps;
 	let nextId = 1;
 	let state: Attempt = { id: 0, phase: "idle", otpAttempts: 0, touchedAt: null };
 	let cancelReaper: Cancel | null = null;

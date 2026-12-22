@@ -1,13 +1,9 @@
-// Playwright adapter for the S-group session module: owns the one persistent
-// browser context (shared by everything that touches S-group sites) and turns
-// its pages and requests into plain observations for the core.
+// Playwright adapter for the S-group session module: turns the pages and
+// requests of one account's browser into plain observations for the core.
 
-import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import * as z from "zod/v4";
-import { logger } from "../../logger.ts";
-import { chromium } from "../chromium.ts";
-import { acquireProfileLock, type ProfileLock } from "../profile-lock.ts";
+import type { ProfileBrowser } from "./browser.ts";
 import type { ApiObservation, CsrfObservation, PageObservation, SiteDriver } from "./ports.ts";
 
 export const ORIGIN = "https://s-etukortti.fi";
@@ -20,91 +16,7 @@ const CSRF_CAPTURE_TIMEOUT = 30_000;
 const WEAK_LOGGED_OUT_GRACE_MS = 6_000;
 const PAGE_CAPTURE_TIMEOUT = 30_000;
 
-// Separate profile from the k-ruoka session: that one deletes its data dir on
-// browser failures, which must never wipe a manually established login here.
-export const dataDir =
-	process.env.S_ETUKORTTI_DATA_DIR ??
-	join(import.meta.dirname, "..", "..", "..", ".browser-data-s-etukortti");
-
-const USER_AGENT =
-	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-
-let context: BrowserContext | null = null;
-let launchPromise: Promise<BrowserContext> | null = null;
-const contextClosedListeners: (() => void)[] = [];
-
-// Held for the life of the process (released on exit): the server and
-// `bun run login` must never open this profile at the same time.
-let profileLock: ProfileLock | null = null;
-
-export type ScreenSize = { width: number; height: number };
-
-export function parseScreenSize(raw: string | undefined): ScreenSize | null {
-	const match = /^(\d+)x(\d+)$/.exec(raw ?? "");
-	if (!match) return null;
-	const width = Number(match[1]);
-	const height = Number(match[2]);
-	return width > 0 && height > 0 ? { width, height } : null;
-}
-
-// With a virtual display configured (Xvfb + S_ETUKORTTI_SCREEN_SIZE) the
-// browser always runs headed on it, sized to a phone-shaped screen, so the
-// remote login screen can show the live login tab without relaunching the
-// browser mid-login.
-function launchOptions() {
-	const screen = process.env.DISPLAY ? parseScreenSize(process.env.S_ETUKORTTI_SCREEN_SIZE) : null;
-	if (screen) {
-		return {
-			headless: false,
-			viewport: null,
-			args: [`--window-size=${screen.width},${screen.height}`, "--window-position=0,0"],
-			userAgent: USER_AGENT,
-			locale: "fi-FI",
-		};
-	}
-	return { headless: true, userAgent: USER_AGENT, locale: "fi-FI" };
-}
-
-async function doLaunch(): Promise<BrowserContext> {
-	const options = launchOptions();
-	logger.info(
-		{ dataDir, headless: options.headless, display: process.env.DISPLAY },
-		"Launching S-Etukortti browser",
-	);
-	// Throws ProfileLockedError when another live process owns the profile;
-	// launching anyway would let both browsers write the same cookie jar.
-	profileLock ??= acquireProfileLock(dataDir);
-	const lock = profileLock;
-	try {
-		return await chromium.launchPersistentContext(dataDir, options);
-	} catch (err) {
-		// Unlike the k-ruoka session we never delete the profile: it holds the
-		// manually established login. Holding the profile lock means no live
-		// process owns Chromium's singleton files, so clearing them is safe.
-		logger.warn({ err }, "S-Etukortti browser launch failed, clearing locks and retrying");
-		lock.removeStaleChromiumLocks();
-		return chromium.launchPersistentContext(dataDir, options);
-	}
-}
-
-export async function getContext(): Promise<BrowserContext> {
-	if (context) return context;
-	if (!launchPromise) {
-		launchPromise = doLaunch()
-			.then((ctx) => {
-				context = ctx;
-				ctx.on("close", () => {
-					context = null;
-					for (const listener of contextClosedListeners) listener();
-				});
-				return ctx;
-			})
-			.finally(() => {
-				launchPromise = null;
-			});
-	}
-	return launchPromise;
-}
+type GetContext = () => Promise<BrowserContext>;
 
 function isLoggedOutUrl(url: string): boolean {
 	return url.includes("tunnistus.s-ryhma.fi") || new URL(url).pathname.startsWith("/login");
@@ -126,7 +38,7 @@ async function looksLoggedOut(page: Page, options?: { includeWeak?: boolean }): 
 
 // The SPA sends x-csrf-token on every API call; sniff it from the page's own
 // traffic since the token is not exposed anywhere else we can rely on.
-async function sniffCsrfToken(): Promise<CsrfObservation> {
+async function sniffCsrfToken(getContext: GetContext): Promise<CsrfObservation> {
 	const ctx = await getContext();
 	const page = await ctx.newPage();
 	try {
@@ -169,6 +81,7 @@ async function sniffCsrfToken(): Promise<CsrfObservation> {
 // request matching `match` (e.g. an SPA call that needs the SPA's bearer auth
 // and cannot be replayed from outside).
 async function capturePage(
+	getContext: GetContext,
 	url: string,
 	match: (responseUrl: string) => boolean,
 	timeoutMs = PAGE_CAPTURE_TIMEOUT,
@@ -220,7 +133,7 @@ const CsrfTokenBodySchema = z.object({ token: z.string() });
 // sniffCsrfToken() needs. IMPORTANT: this must stay a native fetch() and
 // not go through Playwright's ctx.request — that crashes under Bun parsing
 // this endpoint's set-cookie header (verified live).
-async function fetchCsrfToken(): Promise<CsrfObservation> {
+async function fetchCsrfToken(getContext: GetContext): Promise<CsrfObservation> {
 	const ctx = await getContext();
 	const cookies = await ctx.cookies(API_ORIGIN);
 	const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
@@ -259,6 +172,7 @@ async function fetchCsrfToken(): Promise<CsrfObservation> {
 }
 
 async function apiGet(
+	getContext: GetContext,
 	path: string,
 	params: Record<string, string>,
 	csrfToken: string,
@@ -287,20 +201,14 @@ async function apiGet(
 	return { kind: "ok", body };
 }
 
-async function closeContext(): Promise<void> {
-	if (context) {
-		await context.close().catch(() => {});
-	}
-	context = null;
+export function createPlaywrightSiteDriver(browser: ProfileBrowser): SiteDriver {
+	const { getContext } = browser;
+	return {
+		fetchCsrfToken: () => fetchCsrfToken(getContext),
+		sniffCsrfToken: () => sniffCsrfToken(getContext),
+		apiGet: (path, params, csrfToken) => apiGet(getContext, path, params, csrfToken),
+		capturePage: (url, match, timeoutMs) => capturePage(getContext, url, match, timeoutMs),
+		onContextClosed: browser.onClosed,
+		close: browser.close,
+	};
 }
-
-export const playwrightSiteDriver: SiteDriver = {
-	fetchCsrfToken,
-	sniffCsrfToken,
-	apiGet,
-	capturePage,
-	onContextClosed(listener) {
-		contextClosedListeners.push(listener);
-	},
-	close: closeContext,
-};

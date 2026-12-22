@@ -1,10 +1,12 @@
-// S-Etukortti data fetchers. Authentication (app session, CSRF token,
+// S-Etukortti data fetchers. Receipts can be any account's; the rest is the
+// main account's. Authentication (app session, CSRF token,
 // relogin, keepalive) lives entirely in the S-group session module; these
 // only name an endpoint and its schema.
 
 import * as z from "zod/v4";
-import { logger } from "../logger.ts";
-import { sGroup } from "./s-group/index.ts";
+import { MAIN_ACCOUNT } from "../account.ts";
+import { accountLogger, logger } from "../logger.ts";
+import { sGroup, sGroupAccount } from "./s-group/index.ts";
 
 function envelope<T extends z.ZodType>(data: T) {
 	return z.object({
@@ -101,9 +103,14 @@ export type BenefitsTotals = z.infer<typeof BenefitsTotalsSchema>;
 export type BonusLevels = z.infer<typeof BonusLevelsSchema>;
 export type Discounts = z.infer<typeof DiscountsSchema>;
 
-export async function fetchReceipts(startDate: string, endDate: string): Promise<ReceiptSummary[]> {
+export async function fetchReceipts(
+	startDate: string,
+	endDate: string,
+	account = MAIN_ACCOUNT,
+): Promise<ReceiptSummary[]> {
+	const logger = accountLogger(account);
 	logger.info({ startDate, endDate }, "Fetching S-Etukortti receipts");
-	const parsed = await sGroup.get(
+	const parsed = await sGroupAccount(account).session.get(
 		"/api/v1/receipts",
 		{ startDate, endDate },
 		ReceiptsResponseSchema,
@@ -112,9 +119,12 @@ export async function fetchReceipts(startDate: string, endDate: string): Promise
 	return parsed.data.receipts;
 }
 
-export async function fetchReceipt(receiptId: string): Promise<ReceiptDetail> {
-	logger.info({ receiptId }, "Fetching S-Etukortti receipt detail");
-	const parsed = await sGroup.get(
+export async function fetchReceipt(
+	receiptId: string,
+	account = MAIN_ACCOUNT,
+): Promise<ReceiptDetail> {
+	accountLogger(account).info({ receiptId }, "Fetching S-Etukortti receipt detail");
+	const parsed = await sGroupAccount(account).session.get(
 		`/api/v1/receipts/${encodeURIComponent(receiptId)}`,
 		{},
 		ReceiptDetailResponseSchema,

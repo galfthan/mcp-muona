@@ -3,7 +3,7 @@
 // tunnistus.s-ryhma.fi) in the middle of a login resets the flow, so logins
 // hold it exclusively and background page navigations share it.
 
-import { logger } from "../../logger.ts";
+import { type Logger, logger as rootLogger } from "../../logger.ts";
 import { SessionExpiredError } from "./errors.ts";
 import type { Clock } from "./ports.ts";
 
@@ -42,7 +42,7 @@ function humanHoldsError(what: string): SessionExpiredError {
 	);
 }
 
-export function createIdpLease(clock: Clock): IdpLease {
+export function createIdpLease(clock: Clock, logger: Logger = rootLogger): IdpLease {
 	let grant: { holder: LeaseHolder; id: number } | null = null;
 	let nextGrantId = 1;
 	let shared = 0;

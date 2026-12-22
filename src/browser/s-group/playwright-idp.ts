@@ -1,11 +1,11 @@
-// Playwright adapter for the IdP driver: drives the one login page in the
-// shared S-Etukortti browser through tunnistus.s-ryhma.fi and reads each
+// Playwright adapter for the IdP driver: drives the one login page in an
+// account's S-Etukortti browser through tunnistus.s-ryhma.fi and reads each
 // screen back as a plain IdpScreen. All selectors, DOM heuristics and waits
 // live here; what a screen means for the login is decided in login.ts.
 
-import type { Frame, Page, Request } from "playwright";
-import { logger } from "../../logger.ts";
-import { getContext, ORIGIN } from "./playwright.ts";
+import type { BrowserContext, Frame, Page, Request } from "playwright";
+import type { Logger } from "../../logger.ts";
+import { ORIGIN } from "./playwright.ts";
 import type {
 	CallbackFlowObservation,
 	CallbackFlowTarget,
@@ -30,20 +30,11 @@ const CALLBACK_FLOW_TIMEOUT = 45_000;
 // this long to move past it before concluding no SSO session exists.
 const IDP_SETTLE_MS = 10_000;
 
-let loginPage: Page | null = null;
-// Bumped by every open and close, so an open that a restart or cancel
-// overtook while it awaited the browser never installs its page over the
-// newer one.
-let pageEpoch = 0;
-// Set while the login page belongs to a callback flow: the final callback hop
-// it has seen, if any. Read off requests, because the hop may redirect on to
-// the app's custom scheme and never show up as the page URL.
-let callbackLanding: { url: string | null } | null = null;
-
-function requirePage(): Page {
-	if (!loginPage || loginPage.isClosed()) throw new Error("The login page is no longer open");
-	return loginPage;
-}
+// The login pages that belong to a callback flow, each with the final callback
+// hop it has seen, if any. Read off requests, because the hop may redirect on to
+// the app's custom scheme and never show up as the page URL. By page, so that
+// what one account's flow has seen can never answer for another account's page.
+const callbackLandings = new WeakMap<Page, { url: string | null }>();
 
 function onApp(page: Page): boolean {
 	return new URL(page.url()).hostname === "s-etukortti.fi";
@@ -54,9 +45,8 @@ type Landing = { kind: "returned_to_app" } | { kind: "callback"; url: string };
 // Where the IdP let the login through to: a callback flow's own callback, or
 // s-etukortti.fi for the S-Etukortti login.
 function landed(page: Page): Landing | null {
-	if (callbackLanding) {
-		return callbackLanding.url ? { kind: "callback", url: callbackLanding.url } : null;
-	}
+	const callback = callbackLandings.get(page);
+	if (callback) return callback.url ? { kind: "callback", url: callback.url } : null;
 	return onApp(page) ? { kind: "returned_to_app" } : null;
 }
 
@@ -213,30 +203,18 @@ async function fillAndSubmitEmail(page: Page, email: string): Promise<void> {
 	await page.getByRole("button", { name: "Jatka" }).click();
 }
 
-async function openPage(): Promise<Page> {
-	await closeLoginPage();
-	const epoch = ++pageEpoch;
-	const ctx = await getContext();
-	const page = await ctx.newPage();
-	if (epoch !== pageEpoch) {
-		await page.close().catch(() => {});
-		throw new Error("Login page open was superseded by a newer open or close");
-	}
-	loginPage = page;
-	return page;
-}
-
 async function runCallbackFlow(
+	page: Page,
 	target: CallbackFlowTarget,
 	email: string,
+	logger: Logger,
 ): Promise<CallbackFlowObservation> {
-	const page = await openPage();
 	const startOrigin = new URL(target.startUrl).origin;
 	// Held in an object: TS can't see the event handler's assignment and would
 	// narrow a plain `let` to null for the rest of the function. Shared with
 	// the steps, which finish this page if it is handed over to a human.
 	const captured: { url: string | null } = { url: null };
-	callbackLanding = captured;
+	callbackLandings.set(page, captured);
 	page.on("request", (request) => {
 		const url = request.url();
 		if (!url.startsWith(`${startOrigin}/callback`)) return;
@@ -318,194 +296,230 @@ async function runCallbackFlow(
 	};
 }
 
-async function closeLoginPage(): Promise<void> {
-	// Taken synchronously so a page opened right after this call is never the
-	// one closed here.
-	pageEpoch++;
-	const page = loginPage;
-	loginPage = null;
-	callbackLanding = null;
-	if (page) await page.close().catch(() => {});
-}
+// One account's login page, in that account's browser.
+export function createPlaywrightIdpDriver(
+	getContext: () => Promise<BrowserContext>,
+	logger: Logger,
+): IdpDriver {
+	let loginPage: Page | null = null;
+	// Bumped by every open and close, so an open that a restart or cancel
+	// overtook while it awaited the browser never installs its page over the
+	// newer one.
+	let pageEpoch = 0;
 
-export const playwrightIdpDriver: IdpDriver = {
-	async open(opts) {
-		const page = await openPage();
-		if (opts?.forceIdp) {
-			// With the app cookies gone /login has to bounce to the IdP instead
-			// of landing on a still-valid app session.
-			await page.context().clearCookies({ domain: APP_COOKIE_DOMAIN });
-			logger.info("S-Etukortti app cookies cleared to force the login through the IdP");
+	function requirePage(): Page {
+		if (!loginPage || loginPage.isClosed()) throw new Error("The login page is no longer open");
+		return loginPage;
+	}
+
+	async function openPage(): Promise<Page> {
+		await closeLoginPage();
+		const epoch = ++pageEpoch;
+		const ctx = await getContext();
+		const page = await ctx.newPage();
+		if (epoch !== pageEpoch) {
+			await page.close().catch(() => {});
+			throw new Error("Login page open was superseded by a newer open or close");
 		}
-		// An alive SSO can answer /login's authorize redirect itself and bounce
-		// back before any email form shows; a main-frame navigation request to
-		// the IdP tells that real (silent) login apart from a still-valid app
-		// session. Requests, not framenavigated: the IdP hop is a server-side
-		// redirect that never commits a frame (seen in prod 2026-10-29), but
-		// Playwright still emits a request for every redirect hop.
-		let viaIdp = false;
-		const onRequest = (request: Request) => {
-			if (viaIdp || !request.isNavigationRequest()) return;
-			if (request.frame() !== page.mainFrame()) return;
-			if (new URL(request.url()).hostname.endsWith(IDP_HOST)) viaIdp = true;
-		};
-		page.on("request", onRequest);
-		try {
-			await page.goto(`${ORIGIN}/login`, { waitUntil: "domcontentloaded", timeout: 45_000 });
-		} finally {
-			page.off("request", onRequest);
-		}
-		logger.info({ viaIdp, landedOnApp: onApp(page) }, "S-Etukortti /login navigation settled");
-		if (onApp(page)) return { kind: "returned_to_app", viaIdp };
+		loginPage = page;
+		return page;
+	}
 
-		await page.waitForURL(/tunnistus\.s-ryhma\.fi/, { timeout: 30_000 });
-		await page
-			.getByRole("textbox", { name: "Sähköpostiosoite" })
-			.waitFor({ state: "visible", timeout: 20_000 });
-		return { kind: "email_form" };
-	},
-
-	async submitEmail(email) {
-		const page = requirePage();
-		await fillAndSubmitEmail(page, email);
-		return classify(page);
-	},
-
-	async submitCaptcha(text) {
-		const page = requirePage();
-		const frame = findCaptchaFrame(page);
-		const input = frame?.locator(CAPTCHA_INPUT_SELECTOR).first();
-		if (!frame || !input) {
-			throw new Error("Captcha challenge disappeared before the answer could be submitted");
-		}
-		await input.fill(text);
-		await input.press("Enter");
-
-		// A wrong answer means the token never appears; that's not fatal here,
-		// classify() below will surface a fresh challenge or a failure.
-		await page
-			.waitForFunction(`!!document.querySelector('input[name="mtcaptcha-verifiedtoken"]')?.value`, {
-				timeout: 15_000,
-			})
-			.catch(() => {});
-
-		await page.getByRole("button", { name: "Jatka" }).click();
-		return classify(page);
-	},
-
-	async submitOtp(code) {
-		const page = requirePage();
-		const otpInput = await findOtpInput(page);
-		if (!otpInput) throw new Error("OTP input disappeared before the code could be submitted");
-		await otpInput.fill(code);
-
-		const submit = page.getByRole("button", { name: /jatka|kirjaudu|vahvista/i }).first();
-		if (await submit.isVisible({ timeout: 2_000 }).catch(() => false)) {
-			await submit.click();
-		} else {
-			await otpInput.press("Enter");
-		}
-
-		const landing = await waitForLanding(page, 60_000);
-		if (landing) return landing;
-
-		// The OTP was accepted but the site now wants strong authentication
-		// instead of returning straight to s-etukortti.fi: a normal next step.
-		const strongAuth = await detectStrongAuth(page);
-		if (strongAuth) return strongAuth;
-
-		return { kind: "otp_rejected", snapshot: await mainSnapshot(page) };
-	},
-
-	// The provider page's DOM is unknown ahead of time (Telia, ten different
-	// banks), so this hands back a full body snapshot rather than trying to
-	// interpret the page itself.
-	async chooseStrongAuthMethod(method) {
-		const page = requirePage();
-		const links = page.locator(STRONG_AUTH_LINK_SELECTOR);
-		const count = await links.count();
-		let target: ReturnType<typeof links.nth> | undefined;
-		for (let i = 0; i < count; i++) {
-			const candidate = links.nth(i);
-			const name = (await candidate.innerText().catch(() => "")).trim();
-			if (name.toLowerCase() === method.toLowerCase()) {
-				target = candidate;
-				break;
-			}
-		}
-		if (!target) {
-			throw new Error(`No strong-authentication method named "${method}" was found on the page`);
-		}
-
-		await target.click();
-		// The provider page is on an external identification service; give it
-		// a few seconds to navigate and settle instead of racing its own load.
-		await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
-		await page.waitForTimeout(3_000);
-		return bodySnapshot(page);
-	},
-
-	// For Mobiilivarmenne (and similar phone-based flows): the provider then
-	// typically shows a short verification code the human must compare on
-	// their own phone before approving.
-	async fillStrongAuthPhone(phoneNumber) {
-		const page = requirePage();
-		const candidates = [
-			page.locator('input[type="tel"]'),
-			page.locator('input[inputmode="tel"]'),
-			page.getByLabel(STRONG_AUTH_PHONE_FIELD_RE),
-			page.getByPlaceholder(STRONG_AUTH_PHONE_FIELD_RE),
-		];
-		let input: ReturnType<typeof page.locator> | undefined;
-		for (const locator of candidates) {
-			const first = locator.first();
-			if (await first.isVisible({ timeout: 2_000 }).catch(() => false)) {
-				input = first;
-				break;
-			}
-		}
-		if (!input) throw new Error("No phone number input found on the strong-authentication page");
-		await input.fill(phoneNumber);
-
-		const submit = page.getByRole("button", { name: STRONG_AUTH_SUBMIT_RE }).first();
-		if (await submit.isVisible({ timeout: 2_000 }).catch(() => false)) {
-			await submit.click();
-		} else {
-			await input.press("Enter");
-		}
-
-		// The next screen (a short verification code) needs a moment to render.
-		await page.waitForTimeout(4_000);
-		return bodySnapshot(page);
-	},
-
-	// The flow redirects back (to s-etukortti.fi, or a handed-over callback
-	// flow's callback) once the human approves on their own device; until then
-	// this just reports what the page shows.
-	async waitForReturn(timeoutMs): Promise<StrongAuthProgress> {
-		const page = requirePage();
-		const landing = await waitForLanding(page, timeoutMs);
-		if (landing) return landing;
-		logger.info("Strong-authentication wait ended without a redirect back");
-		return { kind: "pending", pageInfo: await bodySnapshot(page) };
-	},
-
-	runCallbackFlow,
-
-	close: closeLoginPage,
-
-	// For the remote login screen: the human must see the login tab, not
-	// whatever background page was opened last in the headed window. Left
-	// alone while the login page has an open popup — some banks run their
-	// flow in one, and yanking focus back would break it.
-	async bringToFront() {
+	async function closeLoginPage(): Promise<void> {
+		// Taken synchronously so a page opened right after this call is never the
+		// one closed here.
+		pageEpoch++;
 		const page = loginPage;
-		if (!page || page.isClosed()) return false;
-		for (const other of page.context().pages()) {
-			if (other === page || other.isClosed()) continue;
-			if ((await other.opener()) === page) return false;
-		}
-		await page.bringToFront();
-		return true;
-	},
-};
+		loginPage = null;
+		if (!page) return;
+		callbackLandings.delete(page);
+		await page.close().catch(() => {});
+	}
+
+	return {
+		async open(opts) {
+			const page = await openPage();
+			if (opts?.forceIdp) {
+				// With the app cookies gone /login has to bounce to the IdP instead
+				// of landing on a still-valid app session.
+				await page.context().clearCookies({ domain: APP_COOKIE_DOMAIN });
+				logger.info("S-Etukortti app cookies cleared to force the login through the IdP");
+			}
+			// An alive SSO can answer /login's authorize redirect itself and bounce
+			// back before any email form shows; a main-frame navigation request to
+			// the IdP tells that real (silent) login apart from a still-valid app
+			// session. Requests, not framenavigated: the IdP hop is a server-side
+			// redirect that never commits a frame (seen in prod 2026-10-29), but
+			// Playwright still emits a request for every redirect hop.
+			let viaIdp = false;
+			const onRequest = (request: Request) => {
+				if (viaIdp || !request.isNavigationRequest()) return;
+				if (request.frame() !== page.mainFrame()) return;
+				if (new URL(request.url()).hostname.endsWith(IDP_HOST)) viaIdp = true;
+			};
+			page.on("request", onRequest);
+			try {
+				await page.goto(`${ORIGIN}/login`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+			} finally {
+				page.off("request", onRequest);
+			}
+			logger.info({ viaIdp, landedOnApp: onApp(page) }, "S-Etukortti /login navigation settled");
+			if (onApp(page)) return { kind: "returned_to_app", viaIdp };
+
+			await page.waitForURL(/tunnistus\.s-ryhma\.fi/, { timeout: 30_000 });
+			await page
+				.getByRole("textbox", { name: "Sähköpostiosoite" })
+				.waitFor({ state: "visible", timeout: 20_000 });
+			return { kind: "email_form" };
+		},
+
+		async submitEmail(email) {
+			const page = requirePage();
+			await fillAndSubmitEmail(page, email);
+			return classify(page);
+		},
+
+		async submitCaptcha(text) {
+			const page = requirePage();
+			const frame = findCaptchaFrame(page);
+			const input = frame?.locator(CAPTCHA_INPUT_SELECTOR).first();
+			if (!frame || !input) {
+				throw new Error("Captcha challenge disappeared before the answer could be submitted");
+			}
+			await input.fill(text);
+			await input.press("Enter");
+
+			// A wrong answer means the token never appears; that's not fatal here,
+			// classify() below will surface a fresh challenge or a failure.
+			await page
+				.waitForFunction(
+					`!!document.querySelector('input[name="mtcaptcha-verifiedtoken"]')?.value`,
+					{
+						timeout: 15_000,
+					},
+				)
+				.catch(() => {});
+
+			await page.getByRole("button", { name: "Jatka" }).click();
+			return classify(page);
+		},
+
+		async submitOtp(code) {
+			const page = requirePage();
+			const otpInput = await findOtpInput(page);
+			if (!otpInput) throw new Error("OTP input disappeared before the code could be submitted");
+			await otpInput.fill(code);
+
+			const submit = page.getByRole("button", { name: /jatka|kirjaudu|vahvista/i }).first();
+			if (await submit.isVisible({ timeout: 2_000 }).catch(() => false)) {
+				await submit.click();
+			} else {
+				await otpInput.press("Enter");
+			}
+
+			const landing = await waitForLanding(page, 60_000);
+			if (landing) return landing;
+
+			// The OTP was accepted but the site now wants strong authentication
+			// instead of returning straight to s-etukortti.fi: a normal next step.
+			const strongAuth = await detectStrongAuth(page);
+			if (strongAuth) return strongAuth;
+
+			return { kind: "otp_rejected", snapshot: await mainSnapshot(page) };
+		},
+
+		// The provider page's DOM is unknown ahead of time (Telia, ten different
+		// banks), so this hands back a full body snapshot rather than trying to
+		// interpret the page itself.
+		async chooseStrongAuthMethod(method) {
+			const page = requirePage();
+			const links = page.locator(STRONG_AUTH_LINK_SELECTOR);
+			const count = await links.count();
+			let target: ReturnType<typeof links.nth> | undefined;
+			for (let i = 0; i < count; i++) {
+				const candidate = links.nth(i);
+				const name = (await candidate.innerText().catch(() => "")).trim();
+				if (name.toLowerCase() === method.toLowerCase()) {
+					target = candidate;
+					break;
+				}
+			}
+			if (!target) {
+				throw new Error(`No strong-authentication method named "${method}" was found on the page`);
+			}
+
+			await target.click();
+			// The provider page is on an external identification service; give it
+			// a few seconds to navigate and settle instead of racing its own load.
+			await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+			await page.waitForTimeout(3_000);
+			return bodySnapshot(page);
+		},
+
+		// For Mobiilivarmenne (and similar phone-based flows): the provider then
+		// typically shows a short verification code the human must compare on
+		// their own phone before approving.
+		async fillStrongAuthPhone(phoneNumber) {
+			const page = requirePage();
+			const candidates = [
+				page.locator('input[type="tel"]'),
+				page.locator('input[inputmode="tel"]'),
+				page.getByLabel(STRONG_AUTH_PHONE_FIELD_RE),
+				page.getByPlaceholder(STRONG_AUTH_PHONE_FIELD_RE),
+			];
+			let input: ReturnType<typeof page.locator> | undefined;
+			for (const locator of candidates) {
+				const first = locator.first();
+				if (await first.isVisible({ timeout: 2_000 }).catch(() => false)) {
+					input = first;
+					break;
+				}
+			}
+			if (!input) throw new Error("No phone number input found on the strong-authentication page");
+			await input.fill(phoneNumber);
+
+			const submit = page.getByRole("button", { name: STRONG_AUTH_SUBMIT_RE }).first();
+			if (await submit.isVisible({ timeout: 2_000 }).catch(() => false)) {
+				await submit.click();
+			} else {
+				await input.press("Enter");
+			}
+
+			// The next screen (a short verification code) needs a moment to render.
+			await page.waitForTimeout(4_000);
+			return bodySnapshot(page);
+		},
+
+		// The flow redirects back (to s-etukortti.fi, or a handed-over callback
+		// flow's callback) once the human approves on their own device; until then
+		// this just reports what the page shows.
+		async waitForReturn(timeoutMs): Promise<StrongAuthProgress> {
+			const page = requirePage();
+			const landing = await waitForLanding(page, timeoutMs);
+			if (landing) return landing;
+			logger.info("Strong-authentication wait ended without a redirect back");
+			return { kind: "pending", pageInfo: await bodySnapshot(page) };
+		},
+
+		async runCallbackFlow(target, email) {
+			return runCallbackFlow(await openPage(), target, email, logger);
+		},
+
+		close: closeLoginPage,
+
+		// For the remote login screen: the human must see the login tab, not
+		// whatever background page was opened last in the headed window. Left
+		// alone while the login page has an open popup — some banks run their
+		// flow in one, and yanking focus back would break it.
+		async bringToFront() {
+			const page = loginPage;
+			if (!page || page.isClosed()) return false;
+			for (const other of page.context().pages()) {
+				if (other === page || other.isClosed()) continue;
+				if ((await other.opener()) === page) return false;
+			}
+			await page.bringToFront();
+			return true;
+		},
+	};
+}

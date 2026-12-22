@@ -7,7 +7,7 @@
 // the relogin does, so each SSO expiry costs one one-time-code email whichever
 // service notices it first: the human finishes the flow's own page, the IdP
 // lands on the service's callback, and the service exchanges it.
-import { logger } from "../../logger.ts";
+import { type Logger, logger as rootLogger } from "../../logger.ts";
 import { SessionExpiredError } from "./errors.ts";
 import { decideRelogin, type ReloginDecision } from "./gate.ts";
 import type { IdpLease, LeaseHolder } from "./lease.ts";
@@ -40,6 +40,7 @@ export type SilentIdpFlowDeps = {
 	store: SessionStore;
 	clock: Clock;
 	lease: IdpLease;
+	logger?: Logger;
 	humanLoginActive(): Promise<boolean>;
 	handOver: LoginFlow["handOverCallbackFlow"];
 };
@@ -49,7 +50,7 @@ const SERVICE_NAMES: Record<SilentIdpFlowName, string> = { ostoslista: "S-ostosl
 export function createSilentIdpFlows(
 	deps: SilentIdpFlowDeps,
 ): (flow: SilentIdpFlowName, target: CallbackFlowTarget) => Promise<SilentIdpFlowOutcome> {
-	const { idp, store, clock, lease } = deps;
+	const { idp, store, clock, lease, logger = rootLogger } = deps;
 
 	async function gate(
 		flow: SilentIdpFlowName,
