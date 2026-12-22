@@ -1,7 +1,8 @@
 // Interactive one-time login to s-etukortti.fi with an email OTP code.
 //
-// Run with `bun run login`. Fallback CLI for the same login steps the MCP
-// login tools drive (sGroup.login, src/browser/s-group/login.ts) — useful when
+// Run with `bun run login` (`-- --account NAME` for another account than the
+// main one). Fallback CLI for the same login steps the MCP
+// login tools drive (session.login, src/browser/s-group/login.ts) — useful when
 // there's no MCP client in the loop to relay the captcha image / OTP prompt.
 // The resulting session lives in the persistent browser profile and is reused
 // by the MCP tools until S-ryhmä expires it.
@@ -13,7 +14,15 @@
 
 import { mkdirSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
-import { type LoginState, sGroup } from "../src/browser/s-group/index.ts";
+import { MAIN_ACCOUNT } from "../src/account.ts";
+import { findAccount } from "../src/accounts.ts";
+import { type LoginState, sGroupAccount } from "../src/browser/s-group/index.ts";
+
+const accountFlag = process.argv.indexOf("--account");
+const account = findAccount(
+	accountFlag === -1 ? MAIN_ACCOUNT : (process.argv[accountFlag + 1] ?? ""),
+);
+const { session } = sGroupAccount(account.key);
 
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 const say = (msg: string) => process.stdout.write(`${msg}\n`);
@@ -36,19 +45,19 @@ async function driveStrongAuth(current: LoginState): Promise<LoginState> {
 	const method = (await rl.question("Valitse tapa (tyhjä = hoidan selaimessa itse): ")).trim();
 	let state = current;
 	if (method) {
-		state = await sGroup.login.chooseStrongAuthMethod(method);
+		state = await session.login.chooseStrongAuthMethod(method);
 		if (state.phase !== "awaiting_strong_auth") return state;
 		if (state.pageInfo) say(`\nSivu:\n${state.pageInfo}`);
 		const phone = (await rl.question("Mobiilivarmenteen puhelinnumero (tyhjä = ohita): ")).trim();
 		if (phone) {
-			state = await sGroup.login.fillStrongAuthPhone(phone);
+			state = await session.login.fillStrongAuthPhone(phone);
 			if (state.phase !== "awaiting_strong_auth") return state;
 			if (state.pageInfo) say(`\nSivu:\n${state.pageInfo}`);
 		}
 	}
 	say("Hyväksy tunnistautuminen omalla laitteellasi. Odotetaan...");
 	for (let i = 0; i < 5 && state.phase === "awaiting_strong_auth"; i++) {
-		state = await sGroup.login.waitForStrongAuthCompletion();
+		state = await session.login.waitForStrongAuthCompletion();
 		if (state.phase === "awaiting_strong_auth") say("Ei vielä hyväksytty, odotetaan lisää...");
 	}
 	return state;
@@ -62,7 +71,7 @@ if (!email.includes("@")) {
 }
 
 say("Avataan kirjautumissivu...");
-let state: LoginState = await sGroup.login.start(email);
+let state: LoginState = await session.login.start(email);
 
 // The session module drives the browser; this loop just relays prompts to the
 // human and feeds their answers back in, retrying up to a handful of rounds
@@ -76,7 +85,7 @@ for (
 		const path = await saveCaptchaImage(state.captchaImageBase64);
 		say(`\nCaptcha-haaste! Kuva tallennettu: ${path}`);
 		const answer = await rl.question("Kirjoita captcha-kuvan teksti: ");
-		state = await sGroup.login.submitCaptcha(answer.trim());
+		state = await session.login.submitCaptcha(answer.trim());
 		continue;
 	}
 
@@ -84,7 +93,7 @@ for (
 		say("\nKertakäyttökoodi on lähetetty sähköpostiisi.");
 		if (state.error) say(state.error);
 		const code = await rl.question("Syötä sähköpostiin tullut koodi: ");
-		state = await sGroup.login.submitOtp(code.trim());
+		state = await session.login.submitOtp(code.trim());
 		continue;
 	}
 
@@ -104,9 +113,9 @@ if (state.phase === "logged_in") {
 	say(`Kirjautuminen epäonnistui: ${state.error ?? "(tuntematon virhe)"}`);
 	// Leaves nothing dangling whether the loop ended on "failed" or hit the
 	// round limit while still in a human step.
-	await sGroup.login.cancel();
+	await session.login.cancel();
 }
 
-await sGroup.close();
+await session.close();
 rl.close();
 process.exit(state.phase === "logged_in" ? 0 : 1);

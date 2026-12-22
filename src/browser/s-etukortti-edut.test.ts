@@ -35,6 +35,7 @@ describe("matchCouponPurchases", () => {
 	function fakeItem(overrides: Partial<SearchItemResult>): SearchItemResult {
 		return {
 			receiptId: "1",
+			account: "main",
 			store: "S-market Testilä",
 			transactionStart: "2026-07-05T12:00:00+03:00",
 			name: "*HARTWALL VICHY 0,33L 24-PACK",

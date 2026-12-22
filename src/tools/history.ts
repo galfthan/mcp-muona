@@ -1,9 +1,17 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { configuredAccounts, hasSeveralAccounts, selectAccounts } from "../accounts.ts";
 import { defaultSyncRange, helsinkiTodayDate } from "../date-range.ts";
-import { getStats, resolveDbPath, searchItems } from "../store/receipts-db.ts";
-import { syncReceipts } from "../store/sync.ts";
+import { getStats, listStoredAccounts, resolveDbPath, searchItems } from "../store/receipts-db.ts";
+import { type AccountSyncResult, failuresOf, syncAccounts } from "../store/sync-accounts.ts";
 import { resolveManualSyncRange } from "../store/sync-coverage.ts";
+import {
+	accountField,
+	accountInput,
+	findStoredAccount,
+	ONLY_THIS_ACCOUNT,
+	severalAccountsNote,
+} from "./accounts.ts";
 import { LOCAL_READ, WRITE } from "./annotations.ts";
 import { ok, run } from "./tool-result.ts";
 
@@ -25,24 +33,37 @@ export function registerHistoryTools(server: McpServer): void {
 				"s_etukortti_session_status if this fails. Without dates it fetches only what is new: " +
 				"from the day before the last successfully synced day through today (the last ~2 " +
 				"months the first time). Pass dates only to backfill an older period; the background " +
-				"auto-sync keeps recent days current, so a routine call needs no dates.",
+				"auto-sync keeps recent days current, so a routine call needs no dates." +
+				(hasSeveralAccounts()
+					? " Syncs all accounts, one after the other; `accounts` has the full result of each, " +
+						"`failedAccounts` names what failed, and the top-level counts are sums. It is an " +
+						"error only when all fail."
+					: ""),
 			inputSchema: z.object({
 				startDate: DATE.optional().describe(
 					"First day to sync; give it only for a backfill (default: see description)",
 				),
 				endDate: DATE.optional().describe("Last day to sync (default: today)"),
+				...accountInput(ONLY_THIS_ACCOUNT),
 			}),
 		},
-		async ({ startDate, endDate }) =>
+		async ({ startDate, endDate, account }) =>
 			run("Error syncing receipts", async () => {
 				const today = helsinkiTodayDate();
-				const range = resolveManualSyncRange({ startDate, endDate }, today, defaultSyncRange());
-				const summary = await syncReceipts({
-					startDate: range.startDate,
-					endDate: range.endDate,
-					today,
+				const fallback = defaultSyncRange();
+				const rangeOf = (key: string) =>
+					resolveManualSyncRange({ startDate, endDate }, today, fallback, key);
+				// Taken before the sync, which moves the day it starts from.
+				const accounts = selectAccounts(account);
+				const ranges = new Map(accounts.map(({ key }) => [key, rangeOf(key)]));
+				const results = await syncAccounts({
+					accounts,
+					optionsFor(key) {
+						const range = ranges.get(key) ?? rangeOf(key);
+						return { startDate: range.startDate, endDate: range.endDate, today };
+					},
 				});
-				return ok({ range, ...summary });
+				return ok(describeSync(results, ranges));
 			}),
 	);
 
@@ -54,7 +75,8 @@ export function registerHistoryTools(server: McpServer): void {
 			description:
 				"Search the local purchase-history database (no network access) for previously " +
 				"purchased items by name, date range, and/or store. Use sync_receipts first if the " +
-				"database is empty or stale (see purchase_history_stats).",
+				"database is empty or stale (see purchase_history_stats)." +
+				severalAccountsNote(),
 			inputSchema: z.object({
 				query: z.string().optional().describe("Case-insensitive substring match against item name"),
 				startDate: DATE.optional().describe("Only include purchases on or after this date"),
@@ -63,6 +85,7 @@ export function registerHistoryTools(server: McpServer): void {
 					.string()
 					.optional()
 					.describe("Case-insensitive substring match against store name"),
+				...accountInput(ONLY_THIS_ACCOUNT),
 				limit: z
 					.number()
 					.int()
@@ -73,10 +96,14 @@ export function registerHistoryTools(server: McpServer): void {
 					.describe("Maximum number of items to return (default 50, max 200)"),
 			}),
 		},
-		async ({ query, startDate, endDate, store, limit }) =>
+		async ({ query, startDate, endDate, store, account: label, limit }) =>
 			run("Error searching purchase history", async () => {
-				const items = searchItems({ nameLike: query, startDate, endDate, store, limit });
-				return ok({ count: items.length, items });
+				const account = findStoredAccount(label);
+				const items = searchItems({ nameLike: query, startDate, endDate, store, account, limit });
+				return ok({
+					count: items.length,
+					items: items.map(({ account: key, ...item }) => ({ ...item, ...accountField(key) })),
+				});
 			}),
 	);
 
@@ -89,12 +116,58 @@ export function registerHistoryTools(server: McpServer): void {
 				"Summary of the local long-term purchase-history database: receipt and item counts, " +
 				"the covered date range, and how many receipts failed to parse cleanly. This database " +
 				"is built by sync_receipts and searched by search_purchases; call this to check whether " +
-				"it's populated and up to date before relying on it.",
-			inputSchema: z.object({}),
+				"it's populated and up to date before relying on it." +
+				(hasSeveralAccounts()
+					? " The figures cover all accounts; `byAccount` splits them the same way."
+					: ""),
+			inputSchema: z.object({ ...accountInput(ONLY_THIS_ACCOUNT) }),
 		},
-		async () =>
+		async ({ account }) =>
 			run("Error reading purchase history stats", async () => {
-				return ok({ ...getStats(), dbPath: resolveDbPath() });
+				const only = findStoredAccount(account);
+				return ok({
+					...(only ? accountField(only) : {}),
+					...getStats(only),
+					...(hasSeveralAccounts() && !only
+						? {
+								byAccount: accountsWithStats().map((key) => ({
+									...accountField(key),
+									...getStats(key),
+								})),
+							}
+						: {}),
+					dbPath: resolveDbPath(),
+				});
 			}),
 	);
+}
+
+type SyncRange = ReturnType<typeof resolveManualSyncRange>;
+
+// One account's result as it has always been; several as sums, with each
+// account's own result beside them.
+export function describeSync(results: AccountSyncResult[], ranges: Map<string, SyncRange>) {
+	const described = results.map(({ account, outcome }) => ({
+		...accountField(account.key),
+		range: ranges.get(account.key),
+		...(outcome.ok ? outcome.summary : outcome),
+	}));
+	const [only] = described;
+	if (described.length === 1 && only) return only;
+
+	const synced = results.flatMap(({ outcome }) => (outcome.ok ? [outcome.summary] : []));
+	return {
+		summariesUpserted: synced.reduce((sum, s) => sum + s.summariesUpserted, 0),
+		detailsFetched: synced.reduce((sum, s) => sum + s.detailsFetched, 0),
+		parserMismatches: synced.flatMap((s) => s.parserMismatches),
+		errors: synced.flatMap((s) => s.errors),
+		failedAccounts: failuresOf(results),
+		accounts: described,
+	};
+}
+
+// The accounts with purchases and the configured ones, main first.
+function accountsWithStats(): string[] {
+	const configured = configuredAccounts().map(({ key }) => key);
+	return [...configured, ...listStoredAccounts().filter((key) => !configured.includes(key))];
 }

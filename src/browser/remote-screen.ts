@@ -12,8 +12,9 @@ import { rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MAIN_ACCOUNT } from "../account.ts";
 import { logger } from "../logger.ts";
-import { getContext, sGroup } from "./s-group/index.ts";
+import { sGroupAccount } from "./s-group/index.ts";
 
 const PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
 
@@ -55,11 +56,11 @@ export type RemoteScreenDeps = {
 	waitForPort: (port: number, timeoutMs: number) => Promise<boolean>;
 	// Returns the login phase, and while it is awaiting_strong_auth also marks
 	// the attempt active so the stale-login reaper leaves it alone.
-	holdLogin: () => Promise<string>;
+	holdLogin: (account: string) => Promise<string>;
 	// Puts a full-screen note on the display; returns a function removing it.
-	showMessage: (message: ScreenMessage) => Promise<() => Promise<void>>;
+	showMessage: (message: ScreenMessage, account: string) => Promise<() => Promise<void>>;
 	schedule: (fn: () => void, ms: number) => void;
-	bringLoginPageToFront: () => Promise<boolean>;
+	bringLoginPageToFront: (account: string) => Promise<boolean>;
 	now: () => number;
 	startTicker: (fn: () => void) => () => void;
 };
@@ -138,6 +139,8 @@ function websockifyCommand(config: RemoteScreenConfig): string[] {
 
 export function createRemoteScreen(deps: RemoteScreenDeps) {
 	type Session = {
+		// Whose login is on the display; there is one display for all accounts.
+		account: string;
 		url: string;
 		openedAt: number;
 		ttlMs: number;
@@ -149,6 +152,7 @@ export function createRemoteScreen(deps: RemoteScreenDeps) {
 	// A closed session whose processes stay up briefly to show the outcome.
 	let lingering: { procs: SpawnedProcess[]; passwordFile: string } | null = null;
 	let opening: Promise<RemoteScreenStatus> | null = null;
+	let openingFor: string | null = null;
 	let lastCloseReason: string | null = null;
 	let checking = false;
 
@@ -187,7 +191,7 @@ export function createRemoteScreen(deps: RemoteScreenDeps) {
 		void (async () => {
 			let removeMessage: (() => Promise<void>) | null = null;
 			try {
-				removeMessage = await deps.showMessage(message);
+				removeMessage = await deps.showMessage(message, current.account);
 			} catch (err) {
 				logger.warn({ err }, "Could not show the remote screen outcome message");
 			}
@@ -207,14 +211,14 @@ export function createRemoteScreen(deps: RemoteScreenDeps) {
 				close("timeout");
 				return;
 			}
-			const phase = await deps.holdLogin();
+			const phase = await deps.holdLogin(session.account);
 			if (phase !== REQUIRED_PHASE) {
 				close(`login_${phase}`);
 				return;
 			}
 			// Background work (keepalive, auto-sync) opens its own tabs in the
 			// same headed window; keep the login tab the one the human sees.
-			await deps.bringLoginPageToFront();
+			if (session) await deps.bringLoginPageToFront(session.account);
 		} catch (err) {
 			logger.warn({ err }, "Remote login screen check failed");
 		} finally {
@@ -222,11 +226,11 @@ export function createRemoteScreen(deps: RemoteScreenDeps) {
 		}
 	}
 
-	async function doOpen(): Promise<RemoteScreenStatus> {
+	async function doOpen(account: string): Promise<RemoteScreenStatus> {
 		// The previous screen's processes still hold the ports while its
 		// outcome message lingers.
 		endLinger();
-		const phase = await deps.holdLogin();
+		const phase = await deps.holdLogin(account);
 		if (phase !== REQUIRED_PHASE) {
 			throw new Error(
 				`Remote screen is only opened while the login is in ${REQUIRED_PHASE} (now: ${phase}). ` +
@@ -238,7 +242,7 @@ export function createRemoteScreen(deps: RemoteScreenDeps) {
 		const passwordFile = deps.writePasswordFile(password);
 		const procs: SpawnedProcess[] = [];
 		try {
-			await deps.bringLoginPageToFront();
+			await deps.bringLoginPageToFront(account);
 			procs.push(deps.spawn(vncCommand(config, passwordFile)));
 			procs.push(deps.spawn(websockifyCommand(config)));
 			const ready = await Promise.all([
@@ -258,6 +262,7 @@ export function createRemoteScreen(deps: RemoteScreenDeps) {
 		}
 
 		const opened: Session = {
+			account,
 			url: buildViewerUrl(config.publicUrl, password),
 			openedAt: deps.now(),
 			ttlMs: config.ttlMs,
@@ -287,11 +292,17 @@ export function createRemoteScreen(deps: RemoteScreenDeps) {
 
 	// Single-flight: parallel tool calls must not race to bind the same ports
 	// and leave the loser's processes running unsupervised.
-	async function open(): Promise<RemoteScreenStatus> {
+	async function open(account = MAIN_ACCOUNT): Promise<RemoteScreenStatus> {
+		const showing = session?.account ?? openingFor;
+		if (showing !== null && showing !== account) {
+			throw new Error("The remote screen shows another account's login; finish or close it first.");
+		}
 		if (session) return status();
 		if (!opening) {
-			opening = doOpen().finally(() => {
+			openingFor = account;
+			opening = doOpen(account).finally(() => {
 				opening = null;
+				openingFor = null;
 			});
 		}
 		return opening;
@@ -396,11 +407,11 @@ export const remoteScreen = createRemoteScreen({
 	writePasswordFile,
 	removeFile: (path) => rmSync(path, { force: true }),
 	waitForPort,
-	holdLogin: () => sGroup.login.holdForRemoteScreen(),
+	holdLogin: (account) => sGroupAccount(account).session.login.holdForRemoteScreen(),
 	// The raw context, not the login steps: the note is a local page that
 	// never navigates, so it needs no IdP lease.
-	showMessage: async (message) => {
-		const ctx = await getContext();
+	showMessage: async (message, account) => {
+		const ctx = await sGroupAccount(account).getContext();
 		const page = await ctx.newPage();
 		await page.setContent(messageHtml(message));
 		await page.bringToFront();
@@ -411,7 +422,7 @@ export const remoteScreen = createRemoteScreen({
 	schedule: (fn, ms) => {
 		setTimeout(fn, ms);
 	},
-	bringLoginPageToFront: () => sGroup.login.bringToFront(),
+	bringLoginPageToFront: (account) => sGroupAccount(account).session.login.bringToFront(),
 	now: () => Date.now(),
 	startTicker: (fn) => {
 		const timer = setInterval(fn, 5_000);

@@ -5,6 +5,7 @@
 // sync over an overlapping range is cheap.
 
 import * as z from "zod/v4";
+import { MAIN_ACCOUNT } from "../account.ts";
 import type { ReceiptDetail, ReceiptSummary } from "../browser/s-etukortti.ts";
 import * as sEtukortti from "../browser/s-etukortti.ts";
 import { helsinkiTodayDate } from "../date-range.ts";
@@ -36,6 +37,8 @@ export type SyncSummary = z.infer<typeof SyncSummarySchema>;
 export interface SyncOptions {
 	startDate: string;
 	endDate: string;
+	/** Whose receipts these are (default: the main account's). */
+	account?: string;
 	fetchDelayMs?: number;
 	fetchReceipts?: (startDate: string, endDate: string) => Promise<ReceiptSummary[]>;
 	fetchReceipt?: (receiptId: string) => Promise<ReceiptDetail>;
@@ -112,8 +115,9 @@ export async function syncReceipts(options: SyncOptions): Promise<SyncSummary> {
 		startDate,
 		endDate,
 		fetchDelayMs = 400,
-		fetchReceipts = sEtukortti.fetchReceipts,
-		fetchReceipt = sEtukortti.fetchReceipt,
+		account = MAIN_ACCOUNT,
+		fetchReceipts = (start, end) => sEtukortti.fetchReceipts(start, end, account),
+		fetchReceipt = (receiptId) => sEtukortti.fetchReceipt(receiptId, account),
 	} = options;
 
 	const chunks = monthChunks(startDate, endDate);
@@ -125,7 +129,7 @@ export async function syncReceipts(options: SyncOptions): Promise<SyncSummary> {
 		months.push(chunk.month);
 		const summaries = await fetchReceipts(chunk.start, chunk.end);
 		for (const summary of summaries) {
-			upsertReceiptSummary(summary);
+			upsertReceiptSummary(summary, account);
 			seenReceiptIds.add(summary.receiptId);
 			summariesUpserted += 1;
 		}
@@ -138,11 +142,11 @@ export async function syncReceipts(options: SyncOptions): Promise<SyncSummary> {
 	// left to an explicit backfill rather than retried forever.
 	const today = options.today ?? helsinkiTodayDate();
 	const now = options.now ?? new Date();
-	const missingDetailIds = new Set(listReceiptsMissingDetail());
+	const missingDetailIds = new Set(listReceiptsMissingDetail(undefined, account));
 	const toFetch = [
 		...new Set([
 			...[...seenReceiptIds].filter((id) => missingDetailIds.has(id)),
-			...listReceiptsMissingDetail(new Date(now.getTime() - DETAIL_RETRY_MS)),
+			...listReceiptsMissingDetail(new Date(now.getTime() - DETAIL_RETRY_MS), account),
 		]),
 	];
 
@@ -179,7 +183,7 @@ export async function syncReceipts(options: SyncOptions): Promise<SyncSummary> {
 
 	// Every receipt in the range is now listed; failed details don't hold the
 	// coverage back, since they are retried above while recent.
-	recordSyncedRange({ startDate, endDate }, today, now);
+	recordSyncedRange({ startDate, endDate }, today, now, account);
 
 	return SyncSummarySchema.parse({
 		months,

@@ -8,11 +8,12 @@ import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as z from "zod/v4";
+import { MAIN_ACCOUNT } from "../account.ts";
 import type { ReceiptSummary } from "../browser/s-etukortti.ts";
 import { logger } from "../logger.ts";
 import type { ParsedReceipt } from "../receipt-text.ts";
+import { migrate } from "./schema.ts";
 
-const SCHEMA_VERSION = 1;
 // Detail parsing matches the API total exactly in practice; this just allows
 // for float rounding noise, not for genuine parser drift.
 const PARSER_MATCH_TOLERANCE = 0.005;
@@ -30,6 +31,7 @@ export interface StoredReceiptItem {
 
 export interface StoredReceipt {
 	receiptId: string;
+	account: string;
 	placeOfBusinessCode: string;
 	placeOfBusinessName: string;
 	transactionStart: string;
@@ -48,10 +50,12 @@ export interface SearchItemsQuery {
 	endDate?: string;
 	store?: string;
 	limit?: number;
+	account?: string;
 }
 
 export interface SearchItemResult {
 	receiptId: string;
+	account: string;
 	store: string;
 	transactionStart: string;
 	name: string;
@@ -83,6 +87,7 @@ const ReceiptRowSchema = z.object({
 	parser_ok: z.number().nullable(),
 	detail_fetched_at: z.string().nullable(),
 	created_at: z.string(),
+	account: z.string(),
 });
 
 const ItemRowSchema = z.object({
@@ -100,6 +105,7 @@ const ItemRowSchema = z.object({
 const SearchRowSchema = ItemRowSchema.extend({
 	place_of_business_name: z.string(),
 	transaction_start: z.string(),
+	account: z.string(),
 });
 
 const StatsRowSchema = z.object({
@@ -158,41 +164,16 @@ function getDb(): Database {
 	}
 
 	const instance = new Database(path, { create: true });
+	// The settings connection and scripts write to the same file.
+	instance.exec("PRAGMA busy_timeout = 5000;");
 	instance.exec("PRAGMA journal_mode = WAL;");
 	instance.exec("PRAGMA foreign_keys = ON;");
-	instance.exec(`
-		CREATE TABLE IF NOT EXISTS receipts (
-			receipt_id TEXT PRIMARY KEY,
-			place_of_business_code TEXT NOT NULL,
-			place_of_business_name TEXT NOT NULL,
-			transaction_start TEXT NOT NULL,
-			total_amount REAL NOT NULL,
-			raw_text TEXT,
-			parsed_total REAL,
-			parser_ok INTEGER,
-			detail_fetched_at TEXT,
-			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-		);
-	`);
-	instance.exec(`
-		CREATE TABLE IF NOT EXISTS receipt_items (
-			receipt_id TEXT NOT NULL REFERENCES receipts(receipt_id) ON DELETE CASCADE,
-			line_no INTEGER NOT NULL,
-			name TEXT NOT NULL,
-			total REAL NOT NULL,
-			quantity REAL,
-			unit TEXT,
-			unit_price REAL,
-			discount REAL,
-			notes TEXT,
-			PRIMARY KEY (receipt_id, line_no)
-		);
-	`);
-	instance.exec(
-		"CREATE INDEX IF NOT EXISTS idx_receipts_transaction_start ON receipts(transaction_start);",
-	);
-	instance.exec("CREATE INDEX IF NOT EXISTS idx_receipt_items_name ON receipt_items(name);");
-	instance.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+	try {
+		migrate(instance);
+	} catch (err) {
+		instance.close();
+		throw err;
+	}
 
 	logger.info({ path }, "Opened receipts database");
 	db = instance;
@@ -204,11 +185,12 @@ export function closeDb(): void {
 	db = null;
 }
 
-export function upsertReceiptSummary(summary: ReceiptSummary): void {
+// A receipt two accounts can both see stays with the one that stored it first.
+export function upsertReceiptSummary(summary: ReceiptSummary, account = MAIN_ACCOUNT): void {
 	getDb()
 		.query(
-			`INSERT INTO receipts (receipt_id, place_of_business_code, place_of_business_name, transaction_start, total_amount)
-			 VALUES (?, ?, ?, ?, ?)
+			`INSERT INTO receipts (receipt_id, place_of_business_code, place_of_business_name, transaction_start, total_amount, account)
+			 VALUES (?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(receipt_id) DO UPDATE SET
 				place_of_business_code = excluded.place_of_business_code,
 				place_of_business_name = excluded.place_of_business_name,
@@ -221,6 +203,7 @@ export function upsertReceiptSummary(summary: ReceiptSummary): void {
 			summary.placeOfBusinessName,
 			summary.transactionStart,
 			summary.totalAmount,
+			account,
 		);
 }
 
@@ -285,6 +268,7 @@ export function getReceipt(receiptId: string): StoredReceipt | null {
 
 	return {
 		receiptId: receipt.receipt_id,
+		account: receipt.account,
 		placeOfBusinessCode: receipt.place_of_business_code,
 		placeOfBusinessName: receipt.place_of_business_name,
 		transactionStart: receipt.transaction_start,
@@ -301,13 +285,13 @@ export function getReceipt(receiptId: string): StoredReceipt | null {
 // `firstSeenSince` limits to receipts whose summary was first stored at or
 // after that instant; created_at and toISOString() share one UTC format, so
 // they compare as strings.
-export function listReceiptsMissingDetail(firstSeenSince?: Date): string[] {
-	const rows =
-		firstSeenSince === undefined
-			? getDb().query("SELECT receipt_id FROM receipts WHERE raw_text IS NULL").all()
-			: getDb()
-					.query("SELECT receipt_id FROM receipts WHERE raw_text IS NULL AND created_at >= ?")
-					.all(firstSeenSince.toISOString());
+export function listReceiptsMissingDetail(firstSeenSince?: Date, account = MAIN_ACCOUNT): string[] {
+	const rows = getDb()
+		.query(
+			`SELECT receipt_id FROM receipts
+			 WHERE raw_text IS NULL AND account = ? AND created_at >= ?`,
+		)
+		.all(account, firstSeenSince?.toISOString() ?? "");
 	return rows.map((row) => ReceiptIdRowSchema.parse(row).receipt_id);
 }
 
@@ -353,6 +337,10 @@ export function searchItems(query: SearchItemsQuery): SearchItemResult[] {
 		conditions.push(`${foldedLower("r.place_of_business_name")} LIKE ?`);
 		params.push(`%${query.store.toLowerCase()}%`);
 	}
+	if (query.account) {
+		conditions.push("r.account = ?");
+		params.push(query.account);
+	}
 	if (query.startDate) {
 		conditions.push("r.transaction_start >= ?");
 		params.push(query.startDate);
@@ -371,7 +359,7 @@ export function searchItems(query: SearchItemsQuery): SearchItemResult[] {
 
 	const rows = getDb()
 		.query(
-			`SELECT ri.*, r.place_of_business_name, r.transaction_start
+			`SELECT ri.*, r.place_of_business_name, r.transaction_start, r.account
 			 FROM receipt_items ri
 			 JOIN receipts r ON r.receipt_id = ri.receipt_id
 			 ${where}
@@ -385,6 +373,7 @@ export function searchItems(query: SearchItemsQuery): SearchItemResult[] {
 		return {
 			...toStoredItem(parsed),
 			receiptId: parsed.receipt_id,
+			account: parsed.account,
 			store: parsed.place_of_business_name,
 			transactionStart: parsed.transaction_start,
 		};
@@ -403,8 +392,9 @@ function nextDay(date: string): string {
 	return `${y}-${m}-${d}`;
 }
 
-export function getStats(): ReceiptStats {
+export function getStats(account?: string): ReceiptStats {
 	const instance = getDb();
+	const where = "WHERE ?1 IS NULL OR r.account = ?1";
 	const statsRow = instance
 		.query(
 			`SELECT
@@ -413,12 +403,17 @@ export function getStats(): ReceiptStats {
 				MIN(transaction_start) AS earliest_date,
 				MAX(transaction_start) AS latest_date,
 				SUM(CASE WHEN parser_ok = 0 THEN 1 ELSE 0 END) AS parser_mismatch_count
-			 FROM receipts`,
+			 FROM receipts r ${where}`,
 		)
-		.get();
+		.get(account ?? null);
 	const stats = StatsRowSchema.parse(statsRow);
 
-	const itemCountRow = instance.query("SELECT COUNT(*) AS item_count FROM receipt_items").get();
+	const itemCountRow = instance
+		.query(
+			`SELECT COUNT(*) AS item_count FROM receipt_items ri
+			 JOIN receipts r ON r.receipt_id = ri.receipt_id ${where}`,
+		)
+		.get(account ?? null);
 	const itemCount = ItemCountRowSchema.parse(itemCountRow).item_count;
 
 	return {
@@ -429,4 +424,58 @@ export function getStats(): ReceiptStats {
 		totalAmountSum: stats.total_amount_sum ?? 0,
 		parserMismatchCount: stats.parser_mismatch_count ?? 0,
 	};
+}
+
+// Who has purchases stored, which may include accounts no longer configured.
+export function listStoredAccounts(): string[] {
+	return getDb()
+		.query("SELECT DISTINCT account FROM receipts ORDER BY account")
+		.all()
+		.map((row) => z.object({ account: z.string() }).parse(row).account);
+}
+
+// The account each of these receipts is stored under; unknown ids are left out.
+export function storedAccountsOf(receiptIds: string[]): Map<string, string> {
+	const query = getDb().query("SELECT account FROM receipts WHERE receipt_id = ?");
+	const found = new Map<string, string>();
+	for (const id of receiptIds) {
+		const row = query.get(id);
+		if (row !== null) found.set(id, z.object({ account: z.string() }).parse(row).account);
+	}
+	return found;
+}
+
+const ReceiptListRowSchema = ReceiptRowSchema.pick({
+	receipt_id: true,
+	place_of_business_code: true,
+	place_of_business_name: true,
+	transaction_start: true,
+	total_amount: true,
+});
+
+// One account's stored receipts, for an account that can no longer
+// be asked. Both dates inclusive, YYYY-MM-DD.
+export function listStoredReceipts(
+	startDate: string,
+	endDate: string,
+	account: string,
+): ReceiptSummary[] {
+	return getDb()
+		.query(
+			`SELECT * FROM receipts
+			 WHERE account = ?
+				AND substr(transaction_start, 1, 10) BETWEEN ? AND ?
+			 ORDER BY transaction_start DESC`,
+		)
+		.all(account, startDate, endDate)
+		.map((raw) => {
+			const row = ReceiptListRowSchema.parse(raw);
+			return {
+				receiptId: row.receipt_id,
+				placeOfBusinessCode: row.place_of_business_code,
+				placeOfBusinessName: row.place_of_business_name,
+				transactionStart: row.transaction_start,
+				totalAmount: row.total_amount,
+			};
+		});
 }

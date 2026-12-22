@@ -289,3 +289,11 @@ describe("remote screen manager", () => {
 		expect(h.screen.status()).toMatchObject({ open: false, lastCloseReason: "manual" });
 	});
 });
+
+test("one account's login screen is never handed out for another's", async () => {
+	const h = harness();
+	await h.screen.open("main");
+	await expect(h.screen.open("second")).rejects.toThrow("another account's login");
+	h.screen.close("manual");
+	expect((await h.screen.open("second")).open).toBe(true);
+});

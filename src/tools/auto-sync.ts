@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { hasSeveralAccounts } from "../accounts.ts";
 import { getAutoSyncConfig, getAutoSyncStatus, updateAutoSyncConfig } from "../auto-sync.ts";
 import { resolveDbPath } from "../store/receipts-db.ts";
 import { LOCAL_READ, LOCAL_WRITE } from "./annotations.ts";
@@ -64,7 +65,10 @@ export function registerAutoSyncTools(server: McpServer): void {
 				"the next automatic sync is due. `waitingForLogin` is set while auto-sync is paused " +
 				"because the S-Etukortti session expired and only a human login can renew it; it " +
 				"resumes by itself after that login. See also s_etukortti_session_status for a " +
-				"broader health check.",
+				"broader health check." +
+				(hasSeveralAccounts()
+					? " `accounts` has every account's own state; the other fields are the main account's."
+					: ""),
 			inputSchema: z.object({}),
 		},
 		async () =>

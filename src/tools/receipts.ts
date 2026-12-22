@@ -1,10 +1,17 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
-import { getAutoSyncStatus } from "../auto-sync.ts";
+import { type Account, findAccount, hasSeveralAccounts, selectAccounts } from "../accounts.ts";
+import { type AccountSyncStatus, getAutoSyncStatus } from "../auto-sync.ts";
 import * as sEtukortti from "../browser/s-etukortti.ts";
-import { sGroup } from "../browser/s-group/index.ts";
-import { parseReceiptText } from "../receipt-text.ts";
+import { sGroupAccount } from "../browser/s-group/index.ts";
 import { getLoginAges } from "../store/login-history.ts";
+import { listReceipts, readReceipt } from "./account-receipts.ts";
+import {
+	accountInput,
+	mainAccountNote,
+	ONLY_THIS_ACCOUNT,
+	severalAccountsNote,
+} from "./accounts.ts";
 import { READ } from "./annotations.ts";
 import { ok, run } from "./tool-result.ts";
 
@@ -53,27 +60,30 @@ export function registerReceiptTools(server: McpServer): void {
 				"List S-Etukortti purchase receipts for the logged-in S-ryhmä member. " +
 				"Returns receipt IDs, store names, timestamps and totals. " +
 				"Defaults to the current calendar month. Use get_receipt for full line items. " +
-				"Requires an active session (see s_etukortti_session_status if this fails).",
+				"Requires an active session (see s_etukortti_session_status if this fails)." +
+				(hasSeveralAccounts()
+					? `${severalAccountsNote()} \`failedAccounts\` names an account whose receipts could ` +
+						"not be read. A receipt that several accounts can see is listed once."
+					: ""),
 			inputSchema: z.object({
 				startDate: DATE.optional().describe("First day to include (default: 1st of current month)"),
 				endDate: DATE.optional().describe(
 					"Last day to include (default: last day of current month)",
 				),
+				...accountInput(ONLY_THIS_ACCOUNT),
 			}),
 		},
-		async ({ startDate, endDate }) =>
+		async ({ startDate, endDate, account }) =>
 			run("Error fetching receipts", async () => {
 				const defaults = currentMonthRange();
-				const receipts = await sEtukortti.fetchReceipts(
-					startDate ?? defaults.startDate,
-					endDate ?? defaults.endDate,
+				return ok(
+					await listReceipts({
+						startDate: startDate ?? defaults.startDate,
+						endDate: endDate ?? defaults.endDate,
+						account: account === undefined ? null : findAccount(account),
+						fetchReceipts: sEtukortti.fetchReceipts,
+					}),
 				);
-				return ok({
-					startDate: startDate ?? defaults.startDate,
-					endDate: endDate ?? defaults.endDate,
-					count: receipts.length,
-					receipts,
-				});
 			}),
 	);
 
@@ -90,21 +100,18 @@ export function registerReceiptTools(server: McpServer): void {
 					.string()
 					.min(1)
 					.describe("Receipt ID from get_receipts, e.g. '123456_1111111'"),
+				...accountInput("Read it with this account's login; rarely needed."),
 			}),
 		},
-		async ({ receiptId }) =>
+		async ({ receiptId, account }) =>
 			run("Error fetching receipt", async () => {
-				const receipt = await sEtukortti.fetchReceipt(receiptId);
-				const parsed = parseReceiptText(receipt.receiptData);
-				return ok({
-					receiptId: receipt.receiptId,
-					store: receipt.placeOfBusinessName,
-					transactionStart: receipt.transactionStart,
-					totalAmount: receipt.totalAmount,
-					items: parsed.items,
-					parsedTotal: parsed.total,
-					rawText: receipt.receiptData,
-				});
+				return ok(
+					await readReceipt(
+						receiptId,
+						account === undefined ? null : findAccount(account),
+						sEtukortti.fetchReceipt,
+					),
+				);
 			}),
 	);
 
@@ -116,7 +123,8 @@ export function registerReceiptTools(server: McpServer): void {
 			description:
 				"S-Etukortti bonus summary for one month: bonus percentage, benefit amounts, " +
 				"purchase totals, amount needed for the next bonus level, and the per-purchase list. " +
-				"Includes the co-op's bonus level table.",
+				"Includes the co-op's bonus level table." +
+				mainAccountNote(),
 			inputSchema: z.object({
 				period: PERIOD.optional().describe("Month to summarize (default: current month)"),
 			}),
@@ -140,7 +148,8 @@ export function registerReceiptTools(server: McpServer): void {
 			description:
 				"Quick check of the current month's S-Etukortti bonus status: bonus percentage, " +
 				"purchase totals, benefit amount so far, and how much more is needed for the next " +
-				"bonus level. Lighter than get_bonus_summary (no per-purchase list or level table).",
+				"bonus level. Lighter than get_bonus_summary (no per-purchase list or level table)." +
+				mainAccountNote(),
 			inputSchema: z.object({}),
 		},
 		async () =>
@@ -165,7 +174,8 @@ export function registerReceiptTools(server: McpServer): void {
 			annotations: READ,
 			description:
 				"S-Etukortti benefit totals over a range of months: accumulated bonus, fuel " +
-				"discounts, surplus returns and total benefits. Months are YYYY-MM.",
+				"discounts, surplus returns and total benefits. Months are YYYY-MM." +
+				mainAccountNote(),
 			inputSchema: z.object({
 				start: PERIOD.describe("First month of the range, e.g. '2025-07'"),
 				end: PERIOD.describe("Last month of the range, e.g. '2026-06'"),
@@ -185,7 +195,8 @@ export function registerReceiptTools(server: McpServer): void {
 			annotations: READ,
 			description:
 				"S-Etukortti campaign discounts (kampanjaedut) received in a date range, per month " +
-				"and per purchase.",
+				"and per purchase." +
+				mainAccountNote(),
 			inputSchema: z.object({
 				type: z.enum(["month", "year"]).default("month").describe("Aggregation granularity"),
 				startDate: DATE.optional().describe("Range start (default: 1st of current month)"),
@@ -215,28 +226,52 @@ export function registerReceiptTools(server: McpServer): void {
 				"fails. Only start the login flow with the human user (s_etukortti_login_start) when " +
 				"this reports loggedIn: false; never try to log in or request one-time codes yourself " +
 				"outside that flow. Like the receipt tools, this check renews an expired session by " +
-				"itself; if the S-tunnus SSO has expired too, that can email the user one code.",
-			inputSchema: z.object({}),
+				"itself; if the S-tunnus SSO has expired too, that can email the user one code." +
+				(hasSeveralAccounts()
+					? " Checks every account: `accounts` has each one's own state, and the other fields " +
+						"are the main account's. Pass the account to s_etukortti_login_start to log one in."
+					: ""),
+			inputSchema: z.object({ ...accountInput("Check only this account (default: all).") }),
 		},
-		async () =>
+		async ({ account }) =>
 			run("Error checking session", async () => {
-				const [status, login] = await Promise.all([sGroup.probe(), sGroup.login.state()]);
-				const report = sGroup.report();
-				const autoSyncStatus = getAutoSyncStatus();
-				return ok({
+				const selected = selectAccounts(account);
+				const sync = getAutoSyncStatus();
+				const enabled = sync.config.enabled;
+				const [main, ...others] = selected;
+				if (!main) throw new Error("No account selected");
+				const own = (name: string) => sync.accounts?.find((a) => a.account === name) ?? sync;
+				// Each has its own browser, so they do not wait for one another.
+				const [mainStatus, ...otherStatuses] = await Promise.all(
+					[main, ...others].map((a) => sessionStatus(a, own(a.name), enabled)),
+				);
+				if (account !== undefined) return ok({ account: main.name, ...mainStatus });
+				if (others.length === 0) return ok(mainStatus);
+				const all = [mainStatus, ...otherStatuses].map((status, index) => ({
+					account: selected[index]?.name,
 					...status,
-					login,
-					keepalive: report.keepalive,
-					autoRelogin: report.autoRelogin,
-					appSession: report.appSession,
-					idpLease: report.idpLease,
-					loginHistory: getLoginAges(),
-					autoSync: {
-						lastRun: autoSyncStatus.lastRun,
-						nextRunInWindowAt: autoSyncStatus.nextRunInWindowAt,
-						enabled: autoSyncStatus.config.enabled,
-					},
-				});
+				}));
+				return ok({ ...mainStatus, accounts: all });
 			}),
 	);
+}
+
+async function sessionStatus(account: Account, sync: AccountSyncStatus, enabled: boolean) {
+	const { session } = sGroupAccount(account.key);
+	const [status, login] = await Promise.all([session.probe(), session.login.state()]);
+	const report = session.report();
+	return {
+		...status,
+		login,
+		keepalive: report.keepalive,
+		autoRelogin: report.autoRelogin,
+		appSession: report.appSession,
+		idpLease: report.idpLease,
+		loginHistory: getLoginAges(undefined, account.key),
+		autoSync: {
+			lastRun: sync.lastRun,
+			nextRunInWindowAt: sync.nextRunInWindowAt,
+			enabled,
+		},
+	};
 }

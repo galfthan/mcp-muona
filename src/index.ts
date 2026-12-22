@@ -4,6 +4,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
+import { MAIN_ACCOUNT } from "./account.ts";
+import { configuredAccounts, hasSeveralAccounts } from "./accounts.ts";
 import {
 	createAuthCode,
 	exchangeAuthCode,
@@ -16,10 +18,11 @@ import {
 } from "./auth.ts";
 import { startAutoSync } from "./auto-sync.ts";
 import { warmup as warmupAlko } from "./browser/alko.ts";
-import { sGroup } from "./browser/s-group/index.ts";
+import { sGroupAccount } from "./browser/s-group/index.ts";
 import { warmup as warmupSKaupat } from "./browser/s-kaupat.ts";
 import { getPage } from "./browser/session.ts";
-import { logger } from "./logger.ts";
+import { accountLogger, logger } from "./logger.ts";
+import { onMainAccount } from "./tools/accounts.ts";
 import { registerAutoSyncTools } from "./tools/auto-sync.ts";
 import { registerCouponsTools } from "./tools/coupons.ts";
 import { registerHistoryTools } from "./tools/history.ts";
@@ -46,6 +49,14 @@ const INSTRUCTIONS = `Muona: Finnish grocery tools in three groups.
 
 3. S-Etukortti — receipts, purchase history, bonus, coupons and discounts (get_receipts, sync_receipts, search_purchases, purchase_history_stats, get_bonus_*, get_coupons, ...). Needs a login the human finishes (email code or bank ID) via the s_etukortti_login_* tools; never try to get past those steps yourself.`;
 
+function accountsInstructions(): string {
+	if (!hasSeveralAccounts()) return "";
+	const names = configuredAccounts().map(({ name }) => name);
+	return `
+
+Accounts: ${names.join(", ")}. The receipt, history, sync and login tools cover all of them, mark each purchase with its \`account\` and take an \`account\` parameter to pick one; each person logs in with their own S-tunnus. Shopping lists, bonus, coupons and discounts are ${names[0]}'s only.`;
+}
+
 function createServer(): McpServer {
 	const server = new McpServer(
 		{
@@ -53,7 +64,7 @@ function createServer(): McpServer {
 			version: "0.3.0",
 			icons: [{ src: logoDataUri, mimeType: "image/png", sizes: ["512x512"] }],
 		},
-		{ instructions: INSTRUCTIONS },
+		{ instructions: INSTRUCTIONS + accountsInstructions() },
 	);
 	registerSearchTool(server);
 	registerStoresTool(server);
@@ -62,8 +73,23 @@ function createServer(): McpServer {
 	registerHistoryTools(server);
 	registerCouponsTools(server);
 	registerAutoSyncTools(server);
-	registerShoppingListTools(server);
+	registerShoppingListTools(onMainAccount(server));
 	return server;
+}
+
+// One after the other, so that the browsers do not all start at once.
+async function warmupAccounts(): Promise<void> {
+	for (const { key } of configuredAccounts()) {
+		const { session, store } = sGroupAccount(key);
+		// Nothing to keep alive in an extra account that has never logged in.
+		if (key !== MAIN_ACCOUNT && store.getSavedEmail() === null) continue;
+		try {
+			const { loggedIn } = await session.probe();
+			accountLogger(key).info({ loggedIn }, "S-Etukortti session warmup");
+		} catch (err) {
+			accountLogger(key).warn({ err }, "S-Etukortti warmup failed (will retry on first request)");
+		}
+	}
 }
 
 // Pre-warm all sessions so the first request isn't slow. The S-Etukortti probe
@@ -79,14 +105,7 @@ function warmupAll(): void {
 	warmupAlko().catch((err) => {
 		logger.warn({ err }, "Alko pre-init failed (will retry on first request)");
 	});
-	sGroup
-		.probe()
-		.then((status) => {
-			logger.info({ loggedIn: status.loggedIn }, "S-Etukortti session warmup");
-		})
-		.catch((err) => {
-			logger.warn({ err }, "S-Etukortti warmup failed (will retry on first request)");
-		});
+	void warmupAccounts();
 
 	// Idempotent and synchronous (just arms a 60s interval), so it's safe to
 	// call from both the stdio and HTTP startup paths without awaiting.
@@ -96,6 +115,10 @@ function warmupAll(): void {
 		logger.warn({ err }, "Auto-sync scheduler failed to start (will retry on next warmup)");
 	}
 }
+
+// A broken accounts file stops the start with its reason, instead of failing
+// every tool call later.
+configuredAccounts();
 
 if (process.argv.includes("--stdio")) {
 	logger.info("Starting in stdio mode");

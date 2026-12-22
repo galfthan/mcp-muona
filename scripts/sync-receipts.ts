@@ -1,5 +1,5 @@
-// CLI wrapper around syncReceipts (see `bun run sync`). Fetches receipt
-// summaries and details from the S-Etukortti API into the local database
+// CLI wrapper around syncAccounts (see `bun run sync`). Fetches every account's
+// receipt summaries and details from the S-Etukortti API into the local database
 // (see src/store/receipts-db.ts) and prints a human-readable summary.
 //
 // Usage: bun run scripts/sync-receipts.ts [--start YYYY-MM-DD] [--end YYYY-MM-DD]
@@ -7,10 +7,12 @@
 // today, or from the 1st of the month two months ago when nothing is synced
 // yet (Europe/Helsinki). A missing --start or --end falls back to the latter.
 
+import { configuredAccounts } from "../src/accounts.ts";
 import { defaultSyncRange, helsinkiTodayDate } from "../src/date-range.ts";
 import { logger } from "../src/logger.ts";
 import { closeDb } from "../src/store/receipts-db.ts";
-import { syncReceipts } from "../src/store/sync.ts";
+import type { SyncSummary } from "../src/store/sync.ts";
+import { syncAccounts } from "../src/store/sync-accounts.ts";
 import { resolveManualSyncRange } from "../src/store/sync-coverage.ts";
 
 const say = (msg: string) => process.stdout.write(`${msg}\n`);
@@ -27,47 +29,64 @@ function parseArgs(argv: string[]): { startDate?: string; endDate?: string } {
 	return result;
 }
 
+function report(summary: SyncSummary): void {
+	say(`Summaries upserted: ${summary.summariesUpserted}`);
+	say(`Details fetched: ${summary.detailsFetched}`);
+	say(`Parser mismatches: ${summary.parserMismatches.length}`);
+	for (const mismatch of summary.parserMismatches) {
+		say(
+			`  - ${mismatch.receiptId}: api=${mismatch.apiTotal} parsed=${mismatch.parsedTotal ?? "null"}`,
+		);
+	}
+	say(`Errors: ${summary.errors.length}`);
+	for (const err of summary.errors) say(`  - ${err.receiptId}: ${err.message}`);
+}
+
 async function main(): Promise<void> {
 	const args = parseArgs(process.argv.slice(2));
 	const today = helsinkiTodayDate();
-	const { startDate, endDate, basis } = resolveManualSyncRange(args, today, defaultSyncRange());
+	const fallback = defaultSyncRange();
+	const accounts = configuredAccounts();
+	const rangeOf = (key: string) => resolveManualSyncRange(args, today, fallback, key);
+	// Taken before the sync, which moves the day it starts from.
+	const ranges = new Map(accounts.map(({ key }) => [key, rangeOf(key)]));
 
-	if (!DATE_RE.test(startDate) || !DATE_RE.test(endDate)) {
+	for (const { startDate, endDate } of ranges.values()) {
+		if (DATE_RE.test(startDate) && DATE_RE.test(endDate)) continue;
 		process.stderr.write(
 			"Usage: bun run scripts/sync-receipts.ts [--start YYYY-MM-DD] [--end YYYY-MM-DD]\n",
 		);
 		process.exit(1);
 	}
 
-	logger.info({ startDate, endDate, basis }, "Starting receipt sync");
-	const summary = await syncReceipts({ startDate, endDate, today });
+	logger.info({ ranges: [...ranges] }, "Starting receipt sync");
+	const results = await syncAccounts({
+		accounts,
+		optionsFor(key) {
+			const { startDate, endDate } = ranges.get(key) ?? rangeOf(key);
+			return { startDate, endDate, today };
+		},
+	});
 
-	say(`Range: ${startDate}..${endDate}, ${basis} (${summary.months.join(", ")})`);
-	say(`Summaries upserted: ${summary.summariesUpserted}`);
-	say(`Details fetched: ${summary.detailsFetched}`);
-
-	if (summary.parserMismatches.length > 0) {
-		say(`Parser mismatches: ${summary.parserMismatches.length}`);
-		for (const mismatch of summary.parserMismatches) {
-			say(
-				`  - ${mismatch.receiptId}: api=${mismatch.apiTotal} parsed=${mismatch.parsedTotal ?? "null"}`,
-			);
+	let clean = true;
+	for (const { account, outcome } of results) {
+		if (accounts.length > 1) say(`\n== ${account.name}`);
+		if (!outcome.ok) {
+			clean = false;
+			say(`Failed: ${outcome.error}`);
+			continue;
 		}
-	} else {
-		say("Parser mismatches: 0");
-	}
-
-	if (summary.errors.length > 0) {
-		say(`Errors: ${summary.errors.length}`);
-		for (const err of summary.errors) {
-			say(`  - ${err.receiptId}: ${err.message}`);
-		}
-	} else {
-		say("Errors: 0");
+		const { summary } = outcome;
+		const range = ranges.get(account.key);
+		say(
+			`Range: ${range?.startDate}..${range?.endDate}, ${range?.basis} (${summary.months.join(", ")})`,
+		);
+		report(summary);
+		clean &&= summary.errors.length === 0 && summary.parserMismatches.length === 0;
 	}
 
 	closeDb();
-	process.exit(summary.errors.length > 0 || summary.parserMismatches.length > 0 ? 1 : 0);
+	process.exit(clean ? 0 : 1);
 }
 
 await main();

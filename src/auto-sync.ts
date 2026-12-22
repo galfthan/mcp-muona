@@ -1,5 +1,7 @@
 // Background scheduler that periodically syncs new receipts without any user
-// action, so the local database stays fresh between manual syncs. Each run asks
+// action, so the local database stays fresh between manual syncs. The accounts
+// take turns and keep separate schedules: a pause or failure of one does not
+// hold the others back. Each run asks
 // only for the days since the covered day (see store/sync-coverage.ts), not a
 // fixed window, so routine runs don't re-read weeks from S-Etukortti. Runs on a
 // 60-second tick, only actually syncing when enabled, not already running, past
@@ -11,10 +13,12 @@
 // be unit-tested without real timers or a real syncReceipts call.
 
 import * as z from "zod/v4";
+import { MAIN_ACCOUNT } from "./account.ts";
+import { configuredAccounts } from "./accounts.ts";
 import { SessionExpiredError } from "./browser/s-group/errors.ts";
-import { getReloginBlock } from "./browser/s-group/store.ts";
+import { sGroupAccount } from "./browser/s-group/index.ts";
 import { formatHelsinkiDate, type HelsinkiDate } from "./date-range.ts";
-import { logger } from "./logger.ts";
+import { accountLogger, logger } from "./logger.ts";
 import { getSetting, setSetting } from "./store/settings.ts";
 import { type SyncOptions, type SyncSummary, syncReceipts } from "./store/sync.ts";
 import { getSyncCoverage, incrementalSyncRange } from "./store/sync-coverage.ts";
@@ -219,15 +223,19 @@ export type AutoSyncFn = (options: SyncOptions) => Promise<SyncSummary>;
 export async function runAutoSyncAttempt(params: {
 	now: Date;
 	syncFn: AutoSyncFn;
+	account?: string;
 }): Promise<AutoSyncLastRun> {
+	const { account = MAIN_ACCOUNT } = params;
+	const logger = accountLogger(account);
 	const today = formatHelsinkiDate(helsinkiDateParts(params.now));
 	const { startDate, endDate, basis } = incrementalSyncRange(
 		today,
 		last14DayRange(params.now).startDate,
+		account,
 	);
 	logger.info({ startDate, endDate, basis }, "Auto-sync attempt");
 	try {
-		const summary = await params.syncFn({ startDate, endDate, today, fetchDelayMs: 400 });
+		const summary = await params.syncFn({ startDate, endDate, today, account, fetchDelayMs: 400 });
 		return {
 			at: params.now.toISOString(),
 			ok: true,
@@ -276,74 +284,89 @@ export function stillPaused(
 	return lastSyncSuccessAt === null || lastSyncSuccessAt <= pause.since;
 }
 
-export interface AutoSyncStatus {
-	config: AutoSyncConfig;
+export interface AccountSyncStatus {
 	lastRun: AutoSyncLastRun | null;
-	running: boolean;
 	nextEligibleAt: string | null;
 	nextRunInWindowAt: string;
 	waitingForLogin: LoginPause | null;
 }
 
-interface RuntimeState {
-	lastRun: AutoSyncLastRun | null;
-	lastAttemptAt: string | null;
-	nextEligibleAt: string | null;
+export interface AutoSyncStatus extends AccountSyncStatus {
+	config: AutoSyncConfig;
 	running: boolean;
+	// Every account's own state, when there are several; the fields above are
+	// the main account's.
+	accounts?: ({ account: string } & AccountSyncStatus)[];
+}
+
+interface AccountState {
+	lastRun: AutoSyncLastRun | null;
+	nextEligibleAt: string | null;
 	loginPause: LoginPause | null;
 }
 
-const runtimeState: RuntimeState = {
-	lastRun: null,
-	lastAttemptAt: null,
-	nextEligibleAt: null,
-	running: false,
-	loginPause: null,
-};
+const accountStates = new Map<string, AccountState>();
+// One run at a time, whichever account it is for.
+let running = false;
+
+function stateOf(account: string): AccountState {
+	const known = accountStates.get(account);
+	if (known) return known;
+	const fresh: AccountState = { lastRun: null, nextEligibleAt: null, loginPause: null };
+	accountStates.set(account, fresh);
+	return fresh;
+}
 
 const TICK_INTERVAL_MS = 60_000;
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let activeSyncFn: AutoSyncFn = syncReceipts;
 let nowFn: () => Date = () => new Date();
-let reloginBlockFn: () => string | null = getReloginBlock;
+const storedReloginBlock = (account: string) => sGroupAccount(account).store.getReloginBlock();
+let reloginBlockFn: (account: string) => string | null = storedReloginBlock;
 
 export async function runAutoSyncTick(): Promise<void> {
+	if (running) return;
 	const now = nowFn();
 	const config = getAutoSyncConfig();
-	const decision = shouldRunNow(config, runtimeState, now);
-	if (!decision.run) return;
+	for (const { key } of configuredAccounts()) await accountTick(key, now, config);
+}
 
-	const pause = runtimeState.loginPause;
+async function accountTick(account: string, now: Date, config: AutoSyncConfig): Promise<void> {
+	const logger = accountLogger(account);
+	const state = stateOf(account);
+	const { nextEligibleAt } = state;
+	if (!shouldRunNow(config, { running, nextEligibleAt }, now).run) return;
+
+	const pause = state.loginPause;
 	if (pause !== null) {
 		// nextEligibleAt stays put, so the first tick after the login runs.
-		if (stillPaused(pause, reloginBlockFn(), getSyncCoverage()?.at ?? null)) return;
-		runtimeState.loginPause = null;
+		if (stillPaused(pause, reloginBlockFn(account), getSyncCoverage(account)?.at ?? null)) return;
+		state.loginPause = null;
 		logger.info({ pausedSince: pause.since }, "Auto-sync resumed: the session works again");
 	}
 
-	runtimeState.running = true;
-	runtimeState.lastAttemptAt = now.toISOString();
+	running = true;
 	try {
-		const lastRun = await runAutoSyncAttempt({ now, syncFn: activeSyncFn });
-		runtimeState.lastRun = lastRun;
-		runtimeState.loginPause = pauseAfterAttempt(lastRun, reloginBlockFn(), now);
-		if (runtimeState.loginPause !== null) {
+		const lastRun = await runAutoSyncAttempt({ now, syncFn: activeSyncFn, account });
+		state.lastRun = lastRun;
+		state.loginPause = pauseAfterAttempt(lastRun, reloginBlockFn(account), now);
+		if (state.loginPause !== null) {
 			logger.info(
-				{ reason: runtimeState.loginPause.reason },
+				{ reason: state.loginPause.reason },
 				"Auto-sync paused until a human finishes the S-Etukortti login",
 			);
 		}
 	} finally {
-		runtimeState.running = false;
-		runtimeState.nextEligibleAt = computeNextEligibleAt(now, config.intervalMinutes).toISOString();
+		running = false;
+		state.nextEligibleAt = computeNextEligibleAt(now, config.intervalMinutes).toISOString();
 	}
 }
 
 export interface StartAutoSyncOptions {
 	syncFn?: AutoSyncFn;
 	now?: () => Date;
-	reloginBlock?: () => string | null;
+	reloginBlock?: (account: string) => string | null;
 }
 
 // Idempotent: calling this more than once (e.g. across warmup retries) just
@@ -365,14 +388,11 @@ export function startAutoSync(options: StartAutoSyncOptions = {}): void {
 // Tests drive runAutoSyncTick directly; this puts the module back to a fresh start.
 export function resetAutoSyncRuntime(): void {
 	stopAutoSync();
-	runtimeState.lastRun = null;
-	runtimeState.lastAttemptAt = null;
-	runtimeState.nextEligibleAt = null;
-	runtimeState.running = false;
-	runtimeState.loginPause = null;
+	accountStates.clear();
+	running = false;
 	activeSyncFn = syncReceipts;
 	nowFn = () => new Date();
-	reloginBlockFn = getReloginBlock;
+	reloginBlockFn = storedReloginBlock;
 }
 
 export function stopAutoSync(): void {
@@ -388,15 +408,31 @@ export function updateAutoSyncConfig(partial: Partial<AutoSyncConfig>): AutoSync
 	return getAutoSyncStatus();
 }
 
+function accountStatus(account: string, config: AutoSyncConfig, now: Date): AccountSyncStatus {
+	const state = stateOf(account);
+	const baseline = state.nextEligibleAt ? new Date(state.nextEligibleAt) : now;
+	return {
+		lastRun: state.lastRun,
+		nextEligibleAt: state.nextEligibleAt,
+		nextRunInWindowAt: computeNextRunInWindowAt(baseline, config).toISOString(),
+		waitingForLogin: state.loginPause,
+	};
+}
+
 export function getAutoSyncStatus(now: Date = nowFn()): AutoSyncStatus {
 	const config = getAutoSyncConfig();
-	const baseline = runtimeState.nextEligibleAt ? new Date(runtimeState.nextEligibleAt) : now;
+	const accounts = configuredAccounts();
 	return {
 		config,
-		lastRun: runtimeState.lastRun,
-		running: runtimeState.running,
-		nextEligibleAt: runtimeState.nextEligibleAt,
-		nextRunInWindowAt: computeNextRunInWindowAt(baseline, config).toISOString(),
-		waitingForLogin: runtimeState.loginPause,
+		running,
+		...accountStatus(MAIN_ACCOUNT, config, now),
+		...(accounts.length > 1
+			? {
+					accounts: accounts.map(({ key, name }) => ({
+						account: name,
+						...accountStatus(key, config, now),
+					})),
+				}
+			: {}),
 	};
 }

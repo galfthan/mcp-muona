@@ -1,11 +1,13 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { MAIN_ACCOUNT } from "../account.ts";
 import {
 	fetchPromotions,
 	matchCouponPurchases,
 	parseCouponPricing,
 } from "../browser/s-etukortti-edut.ts";
 import { searchItems } from "../store/receipts-db.ts";
+import { mainAccountNote } from "./accounts.ts";
 import { READ } from "./annotations.ts";
 import { ok, run } from "./tool-result.ts";
 
@@ -22,7 +24,8 @@ export function registerCouponsTools(server: McpServer): void {
 				"as approximate. `likelyRedeemed`/`evidence` are INFERRED by matching the coupon title's " +
 				"significant words against the LOCAL synced purchase history within the coupon's " +
 				"validity window: run sync_receipts first for reliable results, and note that a missing " +
-				"match can mean either the coupon wasn't used, or its receipt just hasn't been synced yet.",
+				"match can mean either the coupon wasn't used, or its receipt just hasn't been synced yet." +
+				mainAccountNote(),
 			inputSchema: z.object({
 				onlyCoupons: z
 					.boolean()
@@ -42,7 +45,7 @@ export function registerCouponsTools(server: McpServer): void {
 						promo.title,
 						promo.validFrom ?? "",
 						promo.validTo ?? "",
-						searchItems,
+						(query) => searchItems({ ...query, account: MAIN_ACCOUNT }),
 					);
 					return {
 						title: promo.title,

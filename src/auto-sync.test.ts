@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { forgetAccounts } from "./accounts.ts";
 import {
 	type AutoSyncConfig,
 	type AutoSyncDecisionState,
@@ -364,6 +365,10 @@ describe("login pause", () => {
 	});
 });
 
+test("without configured accounts the status mentions none", () => {
+	expect(getAutoSyncStatus()).not.toHaveProperty("accounts");
+});
+
 describe("runAutoSyncTick login pause", () => {
 	const okSummary = {
 		months: ["2026-11"],
@@ -435,5 +440,66 @@ describe("runAutoSyncTick login pause", () => {
 		hoursLater(2);
 		await runAutoSyncTick();
 		expect(calls).toBe(2);
+	});
+});
+
+describe("auto-sync with several accounts", () => {
+	const okSummary = {
+		months: ["2026-11"],
+		summariesUpserted: 1,
+		detailsFetched: 0,
+		parserMismatches: [],
+		errors: [],
+	};
+	let accountsFile: string;
+
+	beforeEach(() => {
+		accountsFile = `${dbPath}.accounts.json`;
+		writeFileSync(
+			accountsFile,
+			JSON.stringify([
+				{ key: "main", name: "Eka" },
+				{ key: "second", name: "Toinen" },
+			]),
+		);
+		process.env.MUONA_ACCOUNTS_PATH = accountsFile;
+		forgetAccounts();
+	});
+
+	afterEach(() => {
+		rmSync(accountsFile, { force: true });
+		delete process.env.MUONA_ACCOUNTS_PATH;
+		forgetAccounts();
+	});
+
+	test("the main account waiting for a login does not hold the other back", async () => {
+		let clock = new Date("2026-11-01T08:00:00.000Z");
+		const runs: string[] = [];
+		startAutoSync({
+			now: () => clock,
+			reloginBlock: (account) => (account === "main" ? "awaiting_otp" : null),
+			syncFn: async ({ account }) => {
+				runs.push(String(account));
+				if (account === "main") throw new SessionExpiredError("blocked", "Relogin blocked.");
+				return okSummary;
+			},
+		});
+		await runAutoSyncTick();
+		expect(runs).toEqual(["main", "second"]);
+		const status = getAutoSyncStatus();
+		expect(status.waitingForLogin?.reason).toBe("awaiting_otp");
+		expect(status.accounts).toMatchObject([
+			{ account: "Eka", lastRun: { ok: false } },
+			{
+				account: "Toinen",
+				lastRun: { ok: true },
+				waitingForLogin: null,
+			},
+		]);
+
+		runs.length = 0;
+		clock = new Date(clock.getTime() + 2 * 3_600_000);
+		await runAutoSyncTick();
+		expect(runs).toEqual(["second"]);
 	});
 });

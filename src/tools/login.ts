@@ -1,14 +1,19 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
+import { MAIN_ACCOUNT } from "../account.ts";
+import { configuredAccounts, findAccount, hasSeveralAccounts } from "../accounts.ts";
 import { remoteScreen } from "../browser/remote-screen.ts";
-import { type LoginState, sGroup } from "../browser/s-group/index.ts";
+import { type LoginState, sGroupAccount } from "../browser/s-group/index.ts";
+import { accountField, accountInput, accountOfLogin } from "./accounts.ts";
 import { DESTRUCTIVE, WRITE } from "./annotations.ts";
 import { ok, okContent, run, type ToolContentBlock } from "./tool-result.ts";
 
 // Turns raw login state into the instructions an agent needs to drive the
 // next step — what to ask the human for, and which tool to call next.
-function describeState(state: LoginState): ToolContentBlock[] {
+function describeState(state: LoginState, account: string): ToolContentBlock[] {
 	const blocks: ToolContentBlock[] = [];
+	const { account: name } = accountField(account);
+	if (name) blocks.push({ type: "text", text: `This is ${name}'s login.` });
 	switch (state.phase) {
 		case "awaiting_captcha":
 			blocks.push({
@@ -81,8 +86,28 @@ function describeState(state: LoginState): ToolContentBlock[] {
 	// above when present — repeating them inside the JSON text would just
 	// bloat the response.
 	const { captchaImageBase64, pageInfo, ...rest } = state;
-	blocks.push({ type: "text", text: JSON.stringify(rest, null, 2) });
+	blocks.push({
+		type: "text",
+		text: JSON.stringify({ ...rest, ...accountField(account) }, null, 2),
+	});
 	return blocks;
+}
+
+const WAITING_LOGIN = "Whose login this step belongs to (default: the login that is waiting).";
+
+// One person's S-tunnus in another's profile would store their purchases under
+// the wrong name.
+export function refuseOthersEmail(email: string, account: string): void {
+	const same = email.trim().toLowerCase();
+	const other = configuredAccounts().find(
+		({ key }) =>
+			key !== account && sGroupAccount(key).store.getSavedEmail()?.trim().toLowerCase() === same,
+	);
+	if (other) {
+		throw new Error(
+			`That email address is the S-tunnus of the account ${other.name}. Check whose login this is.`,
+		);
+	}
 }
 
 export function registerLoginTools(server: McpServer): void {
@@ -100,19 +125,26 @@ export function registerLoginTools(server: McpServer): void {
 				"s_etukortti_login_otp). Never read the user's email inbox programmatically. If a " +
 				"login is already in progress (e.g. an automatic re-login already emailed a code), " +
 				"this returns that login's current step instead of starting over; pass restart: true " +
-				"only when the human wants a fresh attempt.",
+				"only when the human wants a fresh attempt." +
+				(hasSeveralAccounts()
+					? " Each account logs in with its own S-tunnus: name the account, and ask for that " +
+						"person's email address. Do one login at a time."
+					: ""),
 			inputSchema: z.object({
 				email: z.string().email().describe("Email address the user gave you for S-tunnus login"),
 				restart: z
 					.boolean()
 					.optional()
 					.describe("Discard a login already in progress and start a new one"),
+				...accountInput("Whose S-tunnus to log in (default: the main account)."),
 			}),
 		},
-		async ({ email, restart }) =>
+		async ({ email, restart, account }) =>
 			run("Error starting S-Etukortti login", async () => {
-				const state = await sGroup.login.start(email, { restart });
-				return okContent(describeState(state));
+				const { key } = findAccount(account ?? MAIN_ACCOUNT);
+				refuseOthersEmail(email, key);
+				const state = await sGroupAccount(key).session.login.start(email, { restart });
+				return okContent(describeState(state, key));
 			}),
 	);
 
@@ -127,12 +159,14 @@ export function registerLoginTools(server: McpServer): void {
 				"ask the user again) or move on to the one-time code step.",
 			inputSchema: z.object({
 				text: z.string().min(1).describe("Text the user read from the captcha image"),
+				...accountInput(WAITING_LOGIN),
 			}),
 		},
-		async ({ text }) =>
+		async ({ text, account }) =>
 			run("Error submitting S-Etukortti captcha", async () => {
-				const state = await sGroup.login.submitCaptcha(text);
-				return okContent(describeState(state));
+				const { key } = await accountOfLogin(account);
+				const state = await sGroupAccount(key).session.login.submitCaptcha(text);
+				return okContent(describeState(state, key));
 			}),
 	);
 
@@ -149,12 +183,14 @@ export function registerLoginTools(server: McpServer): void {
 				"methods) — if so, call s_etukortti_login_strong_auth.",
 			inputSchema: z.object({
 				code: z.string().min(1).describe("One-time code from the user's email"),
+				...accountInput(WAITING_LOGIN),
 			}),
 		},
-		async ({ code }) =>
+		async ({ code, account }) =>
 			run("Error submitting S-Etukortti one-time code", async () => {
-				const state = await sGroup.login.submitOtp(code);
-				return okContent(describeState(state));
+				const { key } = await accountOfLogin(account);
+				const state = await sGroupAccount(key).session.login.submitOtp(code);
+				return okContent(describeState(state, key));
 			}),
 	);
 
@@ -179,12 +215,14 @@ export function registerLoginTools(server: McpServer): void {
 					.describe(
 						"Exact method name from strongAuthMethods, e.g. 'Mobiilivarmenne', 'S-Pankki', 'Nordea'",
 					),
+				...accountInput(WAITING_LOGIN),
 			}),
 		},
-		async ({ method }) =>
+		async ({ method, account }) =>
 			run("Error selecting S-Etukortti strong-authentication method", async () => {
-				const state = await sGroup.login.chooseStrongAuthMethod(method);
-				return okContent(describeState(state));
+				const { key } = await accountOfLogin(account);
+				const state = await sGroupAccount(key).session.login.chooseStrongAuthMethod(method);
+				return okContent(describeState(state, key));
 			}),
 	);
 
@@ -201,12 +239,14 @@ export function registerLoginTools(server: McpServer): void {
 				"approve the request there.",
 			inputSchema: z.object({
 				phoneNumber: z.string().min(5).describe("The user's phone number for Mobiilivarmenne"),
+				...accountInput(WAITING_LOGIN),
 			}),
 		},
-		async ({ phoneNumber }) =>
+		async ({ phoneNumber, account }) =>
 			run("Error submitting S-Etukortti strong-authentication phone number", async () => {
-				const state = await sGroup.login.fillStrongAuthPhone(phoneNumber);
-				return okContent(describeState(state));
+				const { key } = await accountOfLogin(account);
+				const state = await sGroupAccount(key).session.login.fillStrongAuthPhone(phoneNumber);
+				return okContent(describeState(state, key));
 			}),
 	);
 
@@ -229,12 +269,15 @@ export function registerLoginTools(server: McpServer): void {
 					.max(300)
 					.optional()
 					.describe("How long to wait for approval, in seconds (default 180, max 300)"),
+				...accountInput(WAITING_LOGIN),
 			}),
 		},
-		async ({ timeoutSeconds }) =>
+		async ({ timeoutSeconds, account }) =>
 			run("Error waiting for S-Etukortti strong-authentication completion", async () => {
-				const state = await sGroup.login.waitForStrongAuthCompletion(timeoutSeconds);
-				return okContent(describeState(state));
+				const { key } = await accountOfLogin(account);
+				const state =
+					await sGroupAccount(key).session.login.waitForStrongAuthCompletion(timeoutSeconds);
+				return okContent(describeState(state, key));
 			}),
 	);
 
@@ -252,9 +295,12 @@ export function registerLoginTools(server: McpServer): void {
 				"credentials in chat. While they do that, call s_etukortti_login_strong_auth_wait " +
 				"repeatedly until the phase is logged_in. The screen closes automatically when the " +
 				"login leaves awaiting_strong_auth or after its time limit (default 15 min).",
-			inputSchema: z.object({}),
+			inputSchema: z.object({ ...accountInput(WAITING_LOGIN) }),
 		},
-		async () => run("Error opening remote login screen", async () => ok(await remoteScreen.open())),
+		async ({ account }) =>
+			run("Error opening remote login screen", async () =>
+				ok(await remoteScreen.open((await accountOfLogin(account)).key)),
+			),
 	);
 
 	server.registerTool(
@@ -281,12 +327,13 @@ export function registerLoginTools(server: McpServer): void {
 			description:
 				"Cancel an in-progress S-Etukortti login attempt and close its browser page. Use this " +
 				"if the human user wants to stop or start over.",
-			inputSchema: z.object({}),
+			inputSchema: z.object({ ...accountInput(WAITING_LOGIN) }),
 		},
-		async () =>
+		async ({ account }) =>
 			run("Error cancelling S-Etukortti login", async () => {
-				const state = await sGroup.login.cancel();
-				return ok(state);
+				const { key } = await accountOfLogin(account);
+				const state = await sGroupAccount(key).session.login.cancel();
+				return ok({ ...state, ...accountField(key) });
 			}),
 	);
 }
