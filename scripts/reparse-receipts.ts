@@ -1,6 +1,7 @@
 // Re-runs the receipt-text parser over every stored receipt and rewrites its
-// items / parser_ok, without re-fetching from the API. Run this after improving
-// src/receipt-text.ts so existing history benefits from the better parsing.
+// items / parser_ok, without re-fetching from the API. The server does this by
+// itself after an update that raised PARSER_VERSION; run this while improving
+// src/receipt-text.ts to see the result at once.
 //
 // Usage: bun run reparse
 

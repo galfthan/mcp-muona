@@ -159,8 +159,9 @@ sums. Receipts have no product ids, so products are joined only by the exact sam
 
 **Receipt parsing.** Each receipt's text is split into product lines and checked against
 the receipt total (the `parser_ok` column); grocery, fuel-pump and EV-charging receipts
-are supported. After improving the parser (`src/receipt-text.ts`), `bun run reparse`
-re-parses every stored receipt without downloading anything again.
+are supported. When an update improves the parser, the server parses every
+stored receipt again once at its next start, without downloading anything. While working on
+the parser (`src/receipt-text.ts`), `bun run reparse` does the same at once.
 
 ## Several accounts
 

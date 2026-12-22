@@ -3,6 +3,10 @@
 // layout varies per chain, so parsing is tolerant: anything that doesn't match
 // a known line shape is preserved in `unparsedLines` instead of being dropped.
 
+// Raise this with every change that makes stored receipts parse differently:
+// they are then parsed again once, at the next start (see store/reparse.ts).
+export const PARSER_VERSION = 2;
+
 export interface ReceiptItem {
 	name: string;
 	total: number;
@@ -48,12 +52,20 @@ const GROUP_QUANTITY_LINE = new RegExp(
 	`^\\s+(\\d+(?:[.,]\\d+)?)\\s*(KPL|KG|L)\\s+(${AMT})\\s*${PER}\\/(KPL|KG|L)\\s+(${AMT})\\s*$`,
 	"i",
 );
-// Fuel-pump receipts print "Yhteensä    60,00 EUR" in mixed case
-const TOTAL_LINE = new RegExp(`^YHTEENSÄ\\s+(${AMT})(?:\\s*EUR)?\\s*$`, "i");
+// "YHTEENSÄ   13,38", starred like the item lines on many receipts ("*YHTEENSÄ
+//   13,38 *"), "TOTALT" on Swedish ones, "Yhteensä    60,00 EUR" at fuel pumps.
+// Exactly one amount: the VAT table ends in a YHTEENSÄ row with three. Returned
+// bottles can make it negative.
+const TOTAL_LINE = new RegExp(
+	`^\\*?(?:YHTEENSÄ|TOTALT)\\s+(-?${AMT})(?:\\s*EUR)?\\s*\\*?\\s*$`,
+	"i",
+);
 const SEPARATOR_LINE = /^-{10,}\s*$/;
 // Subtotal/summary rows that would otherwise look like priced item lines
-// (VÄLISUMMA on EV-charging receipts would double the item sum)
-const SUMMARY_KEYWORD_LINE = /^(VÄLISUMMA|YHT\.|ALV\b|BONUSTA|KORTTITAPAHTUMA|Debit|Veloitus)/i;
+// (VÄLISUMMA on EV-charging receipts would double the item sum). The Swedish
+// ones are those seen on real receipts.
+const SUMMARY_KEYWORD_LINE =
+	/^(VÄLISUMMA|YHT\.|ALV\b|BONUSTA|KORTTITAPAHTUMA|Debit|Veloitus|INKÖP SOM GER BONUS|Kredit\/)/i;
 // VAT table rows ("25,50  47,81  12,19  60,00 EUR", "6  13,50%  13,70  1,86")
 // carry several amounts and, unlike a real product line, no letters in the part
 // before the price. Requiring a letter keeps PANTTI/fuel lines (whose names
@@ -71,7 +83,7 @@ export function parseReceiptText(receiptData: string): ParsedReceipt {
 	let total: number | null = null;
 	let storeHeader: string | null = null;
 	let currentItem: ReceiptItem | null = null;
-	// Everything after YHTEENSÄ is payment/VAT/footer noise — stop item parsing there.
+	// Everything after the total is payment/VAT/footer noise — stop item parsing there.
 	let afterTotal = false;
 
 	for (const rawLine of lines) {
