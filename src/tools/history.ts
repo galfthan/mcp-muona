@@ -74,8 +74,9 @@ export function registerHistoryTools(server: McpServer): void {
 			annotations: LOCAL_READ,
 			description:
 				"Search the local purchase-history database (no network access) for previously " +
-				"purchased items by name, date range, and/or store. Use sync_receipts first if the " +
-				"database is empty or stale (see purchase_history_stats)." +
+				"purchased items by name, date range, and/or store. For everything bought in a period or " +
+				"totals per product, use get_purchased_items. Use sync_receipts first if the database " +
+				"is empty or stale (see purchase_history_stats)." +
 				severalAccountsNote(),
 			inputSchema: z.object({
 				query: z.string().optional().describe("Case-insensitive substring match against item name"),

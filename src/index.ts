@@ -27,6 +27,7 @@ import { registerAutoSyncTools } from "./tools/auto-sync.ts";
 import { registerCouponsTools } from "./tools/coupons.ts";
 import { registerHistoryTools } from "./tools/history.ts";
 import { registerLoginTools } from "./tools/login.ts";
+import { registerPurchasedItemsTool } from "./tools/purchased-items.ts";
 import { registerReceiptTools } from "./tools/receipts.ts";
 import { registerSearchTool } from "./tools/search.ts";
 import { registerShoppingListTools } from "./tools/shopping-list.ts";
@@ -47,7 +48,7 @@ const INSTRUCTIONS = `Muona: Finnish grocery tools in three groups.
 
 2. Web store catalogs — get_stores, search_products: K-Ruoka, S-Kaupat and Alko product search. Not for shopping lists; use search_shopping_list_products there.
 
-3. S-Etukortti — receipts, purchase history, bonus, coupons and discounts (get_receipts, sync_receipts, search_purchases, purchase_history_stats, get_bonus_*, get_coupons, ...). Needs a login the human finishes (email code or bank ID) via the s_etukortti_login_* tools; never try to get past those steps yourself.`;
+3. S-Etukortti — receipts, purchase history, bonus, coupons and discounts (get_receipts, sync_receipts, search_purchases, get_purchased_items, purchase_history_stats, get_bonus_*, get_coupons, ...). To analyse many purchases (what is bought weekly, totals per product), call get_purchased_items once for the period instead of get_receipt for each. Needs a login the human finishes (email code or bank ID) via the s_etukortti_login_* tools; never try to get past those steps yourself.`;
 
 function accountsInstructions(): string {
 	if (!hasSeveralAccounts()) return "";
@@ -71,6 +72,7 @@ function createServer(): McpServer {
 	registerReceiptTools(server);
 	registerLoginTools(server);
 	registerHistoryTools(server);
+	registerPurchasedItemsTool(server);
 	registerCouponsTools(server);
 	registerAutoSyncTools(server);
 	registerShoppingListTools(onMainAccount(server));

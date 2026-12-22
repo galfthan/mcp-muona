@@ -1,0 +1,191 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import * as z from "zod/v4";
+import { hasSeveralAccounts } from "../accounts.ts";
+import { helsinkiTodayDate, shiftDate } from "../date-range.ts";
+import {
+	type PurchasedLine,
+	type PurchasesInPeriod,
+	readPurchases,
+	sumEuros,
+	totalsPerProduct,
+	weekOf,
+} from "../store/purchased-items.ts";
+import { accountField, accountInput, findStoredAccount, ONLY_THIS_ACCOUNT } from "./accounts.ts";
+import { LOCAL_READ } from "./annotations.ts";
+import { okCompact, run } from "./tool-result.ts";
+
+const DATE = z
+	.string()
+	.regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD")
+	.refine((date) => shiftDate(date, 0) === date, "No such day in the calendar");
+
+// A hundred products come to some eight thousand characters, less than most
+// clients show a model of one result.
+const DEFAULT_LIMIT = 100;
+const MAX_LIMIT = 1000;
+
+const PRODUCT_COLUMNS = ["name", "times", "weeks", "quantities", "total", "firstDate", "lastDate"];
+
+const LINE_COLUMNS = ["date", "receiptId", "store", "kind", "name", "quantity", "unit", "total"];
+
+export function registerPurchasedItemsTool(server: McpServer): void {
+	server.registerTool(
+		"get_purchased_items",
+		{
+			title: "Purchase history: everything bought in a period",
+			annotations: LOCAL_READ,
+			description:
+				"Everything bought between two dates in one call, from the local purchase history (no " +
+				"network or login). Use this, not get_receipt one by one, for what is bought weekly or " +
+				"rarely and for totals per product; search_purchases finds a product by name.\n" +
+				"`view: products` (default) has one row per product, most often bought first: `times` = " +
+				"purchases it was in, `weeks` = different weeks (Mon-Sun) it was bought in, to compare " +
+				"with `weeksInPeriod`, `quantities` per unit (KPL = pieces), `total` in euros, first and " +
+				"last date. `view: lines` has every line, oldest first. `rows` are arrays in the order " +
+				"of `columns`. At most `limit` rows come at once: `notShown` says what is left out and " +
+				"`nextOffset` how to go on. The figures before the rows always cover the whole period.\n" +
+				"Products are joined only by the exact same name, since receipts have no product ids: one " +
+				"product can have several rows. Combine them only when sure, and say so.\n" +
+				"Bottle deposits, delivery, packaging, fees and separate discounts are not products: " +
+				"`otherLines` sums them, and lines tell them by `kind` (on receipts recognised by " +
+				"wording). A discount printed under a product is already in its total. A returned " +
+				"product has a negative total and quantity and lowers its product's sums, not `times`. A " +
+				"multi-buy (TASAERÄ) goes by its product's name, or by all names if it mixes products.\n" +
+				"`purchasesWithoutLines` are in `purchasesTotal` but their items are not known yet; " +
+				"sync_receipts for that period may fetch them. `linesNotMatchingTotal` counts purchases " +
+				"whose lines do not add up to their total, and by how much in all." +
+				(hasSeveralAccounts()
+					? " All accounts are added together unless `account` picks one; a line's `account` says " +
+						"whose it is."
+					: ""),
+			inputSchema: z.object({
+				startDate: DATE.describe("First day, YYYY-MM-DD, in Finnish time"),
+				endDate: DATE.optional().describe("Last day, included, YYYY-MM-DD (default: today)"),
+				view: z
+					.enum(["products", "lines"])
+					.default("products")
+					.describe("One row per product (default), or every line"),
+				...accountInput(ONLY_THIS_ACCOUNT),
+				limit: z
+					.number()
+					.int()
+					.min(1)
+					.max(MAX_LIMIT)
+					.default(DEFAULT_LIMIT)
+					.describe(`Most rows to return (default ${DEFAULT_LIMIT}, max ${MAX_LIMIT})`),
+				offset: z
+					.number()
+					.int()
+					.min(0)
+					.default(0)
+					.describe("Rows to skip: `nextOffset` of the call before"),
+			}),
+		},
+		async ({ startDate, endDate: lastDay, view, account, limit, offset }) =>
+			run("Error reading purchased items", async () => {
+				const endDate = lastDay ?? helsinkiTodayDate();
+				if (startDate > endDate) {
+					throw new Error(
+						`startDate ${startDate} is after endDate ${endDate}: swap or change them.`,
+					);
+				}
+				const only = findStoredAccount(account);
+				const found = readPurchases({ startDate, endDate, account: only });
+				const table = view === "lines" ? lineTable(found.lines) : productTable(found.lines);
+				return okCompact({
+					startDate,
+					endDate,
+					weeksInPeriod: weeksBetween(startDate, endDate),
+					...(only ? accountField(only) : {}),
+					...describePeriod(found),
+					view,
+					...page(table.rows, limit, offset),
+					columns: table.columns,
+					rows: table.rows.slice(offset, offset + limit),
+				});
+			}),
+	);
+}
+
+function weeksBetween(startDate: string, endDate: string): number {
+	return (Date.parse(weekOf(endDate)) - Date.parse(weekOf(startDate))) / (7 * 86_400_000) + 1;
+}
+
+function describePeriod(found: PurchasesInPeriod) {
+	const { withoutLines, mismatched, lines } = found;
+	const products = lines.filter(({ kind }) => kind === "product");
+	return {
+		purchases: found.purchases,
+		purchasesTotal: found.total,
+		firstPurchase: found.firstDate,
+		lastPurchase: found.lastDate,
+		productsTotal: sumEuros(products.map(({ total }) => total)),
+		otherLines: otherLines(lines),
+		...(withoutLines.count > 0 ? { purchasesWithoutLines: withoutLines } : {}),
+		...(mismatched.count > 0 ? { linesNotMatchingTotal: mismatched } : {}),
+		...(found.purchases === 0
+			? {
+					note:
+						"No purchases stored for this period. purchase_history_stats shows what is " +
+						"stored; sync_receipts with these dates fetches the period.",
+				}
+			: {}),
+	};
+}
+
+function otherLines(lines: PurchasedLine[]): Record<string, { lines: number; total: number }> {
+	const amounts = new Map<string, number[]>();
+	for (const { kind, total } of lines) {
+		if (kind !== "product") amounts.set(kind, [...(amounts.get(kind) ?? []), total]);
+	}
+	return Object.fromEntries(
+		[...amounts].map(([kind, totals]) => [kind, { lines: totals.length, total: sumEuros(totals) }]),
+	);
+}
+
+function productTable(lines: PurchasedLine[]) {
+	const rows = totalsPerProduct(lines).map((p) => [
+		p.name,
+		p.times,
+		p.weeks,
+		p.quantities,
+		p.total,
+		p.firstDate,
+		p.lastDate,
+	]);
+	return { columns: PRODUCT_COLUMNS, rows };
+}
+
+function lineTable(lines: PurchasedLine[]) {
+	const several = hasSeveralAccounts();
+	const rows = lines.map((l) => [
+		l.date,
+		l.receiptId,
+		l.store,
+		l.kind,
+		l.name,
+		l.quantity,
+		l.unit,
+		l.total,
+		...(several ? [accountField(l.account).account] : []),
+	]);
+	return { columns: several ? [...LINE_COLUMNS, "account"] : LINE_COLUMNS, rows };
+}
+
+function page(rows: unknown[], limit: number, offset: number) {
+	const matching = rows.length;
+	const end = Math.min(offset + limit, matching);
+	const returned = Math.max(end - offset, 0);
+	const counts = { matchingRows: matching, returnedRows: returned, offset };
+	if (returned === matching) return counts;
+	if (returned === 0) {
+		return { ...counts, notShown: `offset ${offset} is past the last of ${matching} rows.` };
+	}
+	const shown = `Rows ${offset + 1}-${end} of ${matching}.`;
+	if (end === matching) return { ...counts, notShown: `${shown} The earlier ones are not here.` };
+	return {
+		...counts,
+		notShown: `${shown} ${matching - end} more follow: call again with offset ${end}.`,
+		nextOffset: end,
+	};
+}

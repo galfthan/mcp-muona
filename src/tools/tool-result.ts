@@ -14,6 +14,11 @@ export function ok(payload: unknown): ToolResult {
 	return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
 }
 
+// For long tables: indentation would take most of what a client shows a model.
+export function okCompact(payload: unknown): ToolResult {
+	return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+}
+
 export function okContent(content: ToolContentBlock[]): ToolResult {
 	return { content };
 }
