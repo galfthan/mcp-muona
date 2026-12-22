@@ -20,6 +20,7 @@ import { sGroup } from "./browser/s-group/index.ts";
 import { warmup as warmupSKaupat } from "./browser/s-kaupat.ts";
 import { getPage } from "./browser/session.ts";
 import { logger } from "./logger.ts";
+import { reparseAfterUpdate } from "./store/reparse.ts";
 import { registerAutoSyncTools } from "./tools/auto-sync.ts";
 import { registerCouponsTools } from "./tools/coupons.ts";
 import { registerHistoryTools } from "./tools/history.ts";
@@ -70,6 +71,13 @@ function createServer(): McpServer {
 // also starts the keepalive timer right away when a stored login exists, instead
 // of only after the first receipt tool call.
 function warmupAll(): void {
+	// Before the sync starts. Local and quick; a failure only leaves the old rows.
+	try {
+		reparseAfterUpdate();
+	} catch (err) {
+		logger.warn({ err }, "Could not parse the stored receipts again (will retry on next start)");
+	}
+
 	getPage().catch((err) => {
 		logger.warn({ err }, "K-Ruoka pre-init failed (will retry on first request)");
 	});
