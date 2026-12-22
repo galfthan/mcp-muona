@@ -234,3 +234,80 @@ describe("parseReceiptText edge cases", () => {
 		expect(parsed.unparsedLines).toContain("JOTAIN OUTOA ILMAN HINTAA");
 	});
 });
+
+describe("parseReceiptText totals", () => {
+	test("a starred total ends the items, and the VAT table's total row is not the total", () => {
+		const parsed = parseReceiptText(
+			[
+				"TESTIOSUUSKAUPPA 0000000-0",
+				"------------------------------------------",
+				"*TESTILEIPÄ                           2,50 *",
+				"*TESTIJUUSTO                         10,88 *",
+				"------------------------------------------",
+				"*YHTEENSÄ                            13,38 *",
+				"BONUSTA KERRYTTÄVÄT OSTOT            13,38",
+				"KORTTIMAKSU                          13,38",
+				"Credit/Veloitus                  13,38 EUR",
+				"ALV         VEROTON     VERO   VEROLLINEN",
+				"6  13,50%     11,79     1,59        13,38",
+				"YHTEENSÄ      11,79     1,59        13,38",
+			].join("\n"),
+		);
+		expect(parsed.total).toBe(13.38);
+		expect(parsed.items.map((i) => i.name)).toEqual(["TESTILEIPÄ", "TESTIJUUSTO"]);
+		expect(parsed.unparsedLines).toEqual([]);
+	});
+
+	test.each([
+		"TOTALT                              113,38",
+		"*TOTALT                           113,38 *",
+	])("a receipt in Swedish: %s", (totalLine) => {
+		const parsed = parseReceiptText(
+			[
+				"TESTHANDELSLAGET 0000000-0",
+				"------------------------------------------",
+				"*TESTBRÖD                             2,50 *",
+				"*TESTOST                            110,88 *",
+				"------------------------------------------",
+				totalLine,
+				"INKÖP SOM GER BONUS                 113,38",
+				"Kredit/Debitering               113,38 EUR",
+				"TOTALT        99,90    13,48       113,38",
+			].join("\n"),
+		);
+		expect(parsed.total).toBe(113.38);
+		expect(parsed.items.map((i) => i.name)).toEqual(["TESTBRÖD", "TESTOST"]);
+	});
+
+	test("a three-amount row alone never gives a total", () => {
+		for (const row of [
+			"YHTEENSÄ      11,79     1,59        13,38",
+			"*YHTEENSÄ      11,79     1,59        13,38 *",
+			"TOTALT        11,79     1,59        13,38",
+		]) {
+			expect(parseReceiptText(["HEADER", row].join("\n")).total).toBeNull();
+		}
+	});
+
+	test("the Swedish bonus and card lines are no items even without a readable total", () => {
+		const parsed = parseReceiptText(
+			["HEADER", "INKÖP SOM GER BONUS    13,38", "Kredit/Debitering    13,38 EUR"].join("\n"),
+		);
+		expect(parsed.items).toEqual([]);
+	});
+
+	test("a product whose name starts like the total stays an item", () => {
+		const parsed = parseReceiptText(
+			["HEADER", "TOTALTVÄTT TEST       4,00", "YHTEENSÄ     4,00"].join("\n"),
+		);
+		expect(parsed.items.map((i) => i.name)).toEqual(["TOTALTVÄTT TEST"]);
+	});
+
+	test("returned bottles can make the total negative", () => {
+		const parsed = parseReceiptText(
+			["HEADER", "*PULLOPALAUTUS          -1,20 *", "*YHTEENSÄ     -1,20 *"].join("\n"),
+		);
+		expect(parsed.total).toBe(-1.2);
+		expect(parsed.items).toHaveLength(1);
+	});
+});
