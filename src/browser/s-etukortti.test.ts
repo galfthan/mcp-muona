@@ -174,3 +174,22 @@ describe("parseScreenSize", () => {
 		expect(parseScreenSize("abcxdef")).toBeNull();
 	});
 });
+
+test("a receipt without a store name does not make the list unreadable", () => {
+	const receipt = {
+		receiptId: "1_1",
+		placeOfBusinessCode: "1234567",
+		placeOfBusinessName: "Testimarket",
+		transactionStart: "2026-01-02T10:00:00+02:00",
+		totalAmount: 1.5,
+	};
+	const { data } = ReceiptsResponseSchema.parse({
+		data: { receipts: [receipt, { ...receipt, receiptId: "1_2", placeOfBusinessName: null }] },
+		status: "OK",
+		errors: null,
+	});
+	expect(data.receipts.map((r) => r.placeOfBusinessName)).toEqual([
+		"Testimarket",
+		"Unnamed S-ryhmä store",
+	]);
+});

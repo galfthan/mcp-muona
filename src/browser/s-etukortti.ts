@@ -14,10 +14,16 @@ function envelope<T extends z.ZodType>(data: T) {
 	});
 }
 
+// The API leaves the store's name null on the odd receipt (seen live). One such
+// receipt must not make the whole list unreadable; the store is then in the
+// receipt's text only.
 export const ReceiptSummarySchema = z.object({
 	receiptId: z.string(),
 	placeOfBusinessCode: z.string(),
-	placeOfBusinessName: z.string(),
+	placeOfBusinessName: z
+		.string()
+		.nullish()
+		.transform((name) => name || "Unnamed S-ryhmä store"),
 	transactionStart: z.string(),
 	totalAmount: z.number(),
 });
