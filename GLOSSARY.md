@@ -2,6 +2,15 @@
 
 Domain terms for S-group authentication. Code, logs and docs use these names.
 
+**Account** — one person's S-tunnus as Muona knows it: a permanent key and a
+display name from accounts.json. Everything below exists once per account and is
+never shared. The **main account** (key `main`) is the one Muona has without any
+configuration; the others are **extra accounts**.
+_Avoid_: "user", "profile" (that is the browser's folder).
+
+**Stored under** — the account a purchase belongs to in the database: the first
+one whose sync listed it. It never changes afterwards.
+
 **S-tunnus SSO session** — the identity-provider session at tunnistus.s-ryhma.fi,
 held as cookies in the persistent S-Etukortti browser profile. Long-lived
 (hundreds of hours observed). Shared by every S-group service we log in to.
