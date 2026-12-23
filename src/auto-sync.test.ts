@@ -26,6 +26,8 @@ import {
 	updateAutoSyncConfig,
 } from "./auto-sync.ts";
 import { SessionExpiredError } from "./browser/s-group/errors.ts";
+import { LidlLoginError } from "./lidl/errors.ts";
+import { lidlSessionPath } from "./lidl/session-store.ts";
 import { closeSettingsDb, setSetting } from "./store/settings.ts";
 import { recordSyncedRange } from "./store/sync-coverage.ts";
 
@@ -501,5 +503,90 @@ describe("auto-sync with several accounts", () => {
 		clock = new Date(clock.getTime() + 2 * 3_600_000);
 		await runAutoSyncTick();
 		expect(runs).toEqual(["second"]);
+	});
+});
+
+describe("auto-sync with a Lidl login", () => {
+	const okSummary = {
+		months: ["2026-11"],
+		summariesUpserted: 1,
+		detailsFetched: 0,
+		parserMismatches: [],
+		errors: [],
+	};
+	const lidlSummary = {
+		summariesUpserted: 10,
+		detailsFetched: 2,
+		parserMismatches: [],
+		errors: [],
+		historyComplete: true,
+	};
+	let clock = new Date("2026-11-01T08:00:00.000Z");
+	let runs: string[] = [];
+	let sGroupFails = false;
+	let lidlFails = false;
+
+	beforeEach(() => {
+		clock = new Date("2026-11-01T08:00:00.000Z");
+		runs = [];
+		sGroupFails = false;
+		lidlFails = false;
+		startAutoSync({
+			now: () => clock,
+			reloginBlock: () => "awaiting_otp",
+			syncFn: async () => {
+				runs.push("s-ryhma");
+				if (sGroupFails) throw new SessionExpiredError("blocked", "Relogin blocked.");
+				return okSummary;
+			},
+			lidlSyncFn: async () => {
+				runs.push("lidl");
+				if (lidlFails) throw new LidlLoginError("expired", "Run out.");
+				return lidlSummary;
+			},
+		});
+	});
+
+	afterEach(() => rmSync(lidlSessionPath("main"), { force: true }));
+
+	const logIn = () => writeFileSync(lidlSessionPath("main"), "{}");
+	const hoursLater = (hours: number) => {
+		clock = new Date(clock.getTime() + hours * 3_600_000);
+	};
+
+	test("without one, Lidl is neither asked nor mentioned", async () => {
+		await runAutoSyncTick();
+		expect(runs).toEqual(["s-ryhma"]);
+		expect(getAutoSyncStatus()).not.toHaveProperty("lidl");
+	});
+
+	test("Lidl goes on while the S-group waits for a login", async () => {
+		logIn();
+		sGroupFails = true;
+		await runAutoSyncTick();
+		await runAutoSyncTick();
+		expect(runs).toEqual(["s-ryhma", "lidl"]);
+		hoursLater(2);
+		await runAutoSyncTick();
+		expect(runs).toEqual(["s-ryhma", "lidl", "lidl"]);
+		expect(getAutoSyncStatus()).toMatchObject({
+			lastRun: { ok: false },
+			lidl: { lastRun: { ok: true, detailsFetched: 2 }, lastSyncedAt: null },
+		});
+	});
+
+	test("the S-group goes on when Lidl fails", async () => {
+		logIn();
+		lidlFails = true;
+		await runAutoSyncTick();
+		hoursLater(2);
+		await runAutoSyncTick();
+		expect(runs).toEqual(["s-ryhma", "lidl", "s-ryhma", "lidl"]);
+		expect(getAutoSyncStatus()).toMatchObject({
+			lastRun: { ok: true },
+			lidl: {
+				lastRun: { ok: false, sessionExpired: true, error: expect.stringContaining("lidl_login") },
+			},
+		});
 	});
 });

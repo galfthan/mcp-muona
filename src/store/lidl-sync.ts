@@ -4,6 +4,7 @@
 
 import * as z from "zod/v4";
 import { accountSettingKey, MAIN_ACCOUNT } from "../account.ts";
+import type { Account } from "../accounts.ts";
 import { LIDL_CHAIN } from "../chain.ts";
 import { LidlLoginError, LidlNoAnswerError, LidlRefusedError } from "../lidl/errors.ts";
 import {
@@ -22,6 +23,7 @@ import {
 } from "./receipts-db.ts";
 import { getSetting, setSetting } from "./settings.ts";
 import { DETAIL_RETRY_MS, type SyncSummary } from "./sync.ts";
+import { type AccountFailure, accountFailure } from "./sync-accounts.ts";
 
 // With 0.4 s and an answer's time between requests, a run stays under a minute.
 const MAX_DETAILS_PER_RUN = 60;
@@ -155,4 +157,23 @@ export async function syncLidlReceipts(options: LidlSyncOptions = {}): Promise<L
 	const historyComplete = progress.nextPage === null;
 	logger.info({ summariesUpserted, detailsFetched, historyComplete }, "Lidl receipts synced");
 	return { summariesUpserted, detailsFetched, parserMismatches, errors, historyComplete };
+}
+
+export type LidlAccountResult = {
+	account: Account;
+	outcome: { ok: true; summary: LidlSyncSummary } | AccountFailure;
+};
+
+// Never throws: Lidl's failure is no reason to hide the S-group's result.
+export async function syncLidlAccounts(accounts: Account[]): Promise<LidlAccountResult[]> {
+	const results: LidlAccountResult[] = [];
+	for (const account of accounts) {
+		try {
+			const summary = await syncLidlReceipts({ account: account.key });
+			results.push({ account, outcome: { ok: true, summary } });
+		} catch (error) {
+			results.push({ account, outcome: accountFailure(account, error) });
+		}
+	}
+	return results;
 }

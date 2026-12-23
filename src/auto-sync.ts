@@ -1,7 +1,7 @@
 // Background scheduler that periodically syncs new receipts without any user
 // action, so the local database stays fresh between manual syncs. The accounts
 // take turns and keep separate schedules: a pause or failure of one does not
-// hold the others back. Each run asks
+// hold the others back, and neither does one chain's the other's. Each S-group run asks
 // only for the days since the covered day (see store/sync-coverage.ts), not a
 // fixed window, so routine runs don't re-read weeks from S-Etukortti. Runs on a
 // 60-second tick, only actually syncing when enabled, not already running, past
@@ -18,7 +18,15 @@ import { configuredAccounts } from "./accounts.ts";
 import { SessionExpiredError } from "./browser/s-group/errors.ts";
 import { sGroupAccount } from "./browser/s-group/index.ts";
 import { formatHelsinkiDate, type HelsinkiDate } from "./date-range.ts";
+import { LidlLoginError } from "./lidl/errors.ts";
+import { hasLidlLogin } from "./lidl/session.ts";
 import { accountLogger, logger } from "./logger.ts";
+import {
+	getLidlSyncProgress,
+	type LidlSyncOptions,
+	type LidlSyncSummary,
+	syncLidlReceipts,
+} from "./store/lidl-sync.ts";
 import { getSetting, setSetting } from "./store/settings.ts";
 import { type SyncOptions, type SyncSummary, syncReceipts } from "./store/sync.ts";
 import { getSyncCoverage, incrementalSyncRange } from "./store/sync-coverage.ts";
@@ -284,7 +292,18 @@ export function stillPaused(
 	return lastSyncSuccessAt === null || lastSyncSuccessAt <= pause.since;
 }
 
+export interface LidlAutoSyncStatus {
+	lastRun: AutoSyncLastRun | null;
+	nextEligibleAt: string | null;
+	nextRunInWindowAt: string;
+	// The last sync that ended well, automatic or not.
+	lastSyncedAt: string | null;
+	historyComplete: boolean;
+}
+
 export interface AccountSyncStatus {
+	// Only when the account has a Lidl login.
+	lidl?: LidlAutoSyncStatus;
 	lastRun: AutoSyncLastRun | null;
 	nextEligibleAt: string | null;
 	nextRunInWindowAt: string;
@@ -305,6 +324,12 @@ interface AccountState {
 	loginPause: LoginPause | null;
 }
 
+export type LidlSyncFn = (options: LidlSyncOptions) => Promise<LidlSyncSummary>;
+
+const lidlStates = new Map<string, Pick<AccountState, "lastRun" | "nextEligibleAt">>();
+const lidlStateOf = (account: string) =>
+	lidlStates.get(account) ?? { lastRun: null, nextEligibleAt: null };
+
 const accountStates = new Map<string, AccountState>();
 // One run at a time, whichever account it is for.
 let running = false;
@@ -321,6 +346,7 @@ const TICK_INTERVAL_MS = 60_000;
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let activeSyncFn: AutoSyncFn = syncReceipts;
+let activeLidlSyncFn: LidlSyncFn = syncLidlReceipts;
 let nowFn: () => Date = () => new Date();
 const storedReloginBlock = (account: string) => sGroupAccount(account).store.getReloginBlock();
 let reloginBlockFn: (account: string) => string | null = storedReloginBlock;
@@ -329,7 +355,46 @@ export async function runAutoSyncTick(): Promise<void> {
 	if (running) return;
 	const now = nowFn();
 	const config = getAutoSyncConfig();
-	for (const { key } of configuredAccounts()) await accountTick(key, now, config);
+	for (const { key } of configuredAccounts()) {
+		await accountTick(key, now, config);
+		await lidlTick(key, now, config);
+	}
+}
+
+async function runLidlAttempt(account: string, now: Date): Promise<AutoSyncLastRun> {
+	const at = now.toISOString();
+	try {
+		const { summariesUpserted, detailsFetched, errors } = await activeLidlSyncFn({ account, now });
+		return { at, ok: true, summariesUpserted, detailsFetched, detailErrors: errors.length };
+	} catch (error) {
+		accountLogger(account).warn({ err: error }, "Lidl auto-sync attempt failed");
+		return {
+			at,
+			ok: false,
+			error: error instanceof Error ? error.message : String(error),
+			sessionExpired: error instanceof LidlLoginError,
+		};
+	}
+}
+
+// Needs no pause for a login that has run out: the session then answers by
+// itself, without asking Lidl.
+async function lidlTick(account: string, now: Date, config: AutoSyncConfig): Promise<void> {
+	if (!hasLidlLogin(account)) return;
+	const { lastRun, nextEligibleAt } = lidlStateOf(account);
+	if (!shouldRunNow(config, { running, nextEligibleAt }, now).run) return;
+	const next = computeNextEligibleAt(now, config.intervalMinutes).toISOString();
+	running = true;
+	try {
+		// Set first, so that whatever happens the next tick does not ask again.
+		lidlStates.set(account, { lastRun, nextEligibleAt: next });
+		lidlStates.set(account, {
+			lastRun: await runLidlAttempt(account, now),
+			nextEligibleAt: next,
+		});
+	} finally {
+		running = false;
+	}
 }
 
 async function accountTick(account: string, now: Date, config: AutoSyncConfig): Promise<void> {
@@ -365,6 +430,7 @@ async function accountTick(account: string, now: Date, config: AutoSyncConfig): 
 
 export interface StartAutoSyncOptions {
 	syncFn?: AutoSyncFn;
+	lidlSyncFn?: LidlSyncFn;
 	now?: () => Date;
 	reloginBlock?: (account: string) => string | null;
 }
@@ -373,6 +439,7 @@ export interface StartAutoSyncOptions {
 // keeps the existing timer running.
 export function startAutoSync(options: StartAutoSyncOptions = {}): void {
 	if (options.syncFn) activeSyncFn = options.syncFn;
+	if (options.lidlSyncFn) activeLidlSyncFn = options.lidlSyncFn;
 	if (options.now) nowFn = options.now;
 	if (options.reloginBlock) reloginBlockFn = options.reloginBlock;
 	if (timer !== null) return;
@@ -389,8 +456,10 @@ export function startAutoSync(options: StartAutoSyncOptions = {}): void {
 export function resetAutoSyncRuntime(): void {
 	stopAutoSync();
 	accountStates.clear();
+	lidlStates.clear();
 	running = false;
 	activeSyncFn = syncReceipts;
+	activeLidlSyncFn = syncLidlReceipts;
 	nowFn = () => new Date();
 	reloginBlockFn = storedReloginBlock;
 }
@@ -408,6 +477,19 @@ export function updateAutoSyncConfig(partial: Partial<AutoSyncConfig>): AutoSync
 	return getAutoSyncStatus();
 }
 
+function lidlStatus(account: string, config: AutoSyncConfig, now: Date): LidlAutoSyncStatus {
+	const { lastRun, nextEligibleAt } = lidlStateOf(account);
+	const { at, nextPage } = getLidlSyncProgress(account);
+	const baseline = nextEligibleAt ? new Date(nextEligibleAt) : now;
+	return {
+		lastRun,
+		nextEligibleAt,
+		nextRunInWindowAt: computeNextRunInWindowAt(baseline, config).toISOString(),
+		lastSyncedAt: at,
+		historyComplete: nextPage === null,
+	};
+}
+
 function accountStatus(account: string, config: AutoSyncConfig, now: Date): AccountSyncStatus {
 	const state = stateOf(account);
 	const baseline = state.nextEligibleAt ? new Date(state.nextEligibleAt) : now;
@@ -416,6 +498,7 @@ function accountStatus(account: string, config: AutoSyncConfig, now: Date): Acco
 		nextEligibleAt: state.nextEligibleAt,
 		nextRunInWindowAt: computeNextRunInWindowAt(baseline, config).toISOString(),
 		waitingForLogin: state.loginPause,
+		...(hasLidlLogin(account) ? { lidl: lidlStatus(account, config, now) } : {}),
 	};
 }
 

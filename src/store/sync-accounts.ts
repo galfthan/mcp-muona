@@ -3,10 +3,11 @@
 
 import type { Account } from "../accounts.ts";
 import { SessionExpiredError } from "../browser/s-group/errors.ts";
+import { LidlLoginError } from "../lidl/errors.ts";
 import { accountLogger } from "../logger.ts";
 import { type SyncOptions, type SyncSummary, syncReceipts } from "./sync.ts";
 
-// needsLogin: only the human's S-Etukortti login gets this going again.
+// needsLogin: only the human's login to that shop gets this going again.
 export type AccountFailure = { ok: false; error: string; needsLogin: boolean };
 
 export type AccountSyncResult = {
@@ -16,12 +17,23 @@ export type AccountSyncResult = {
 
 export type NamedFailure = AccountFailure & { account: string };
 
+// Not one account gave anything.
+export class AccountsFailedError extends Error {
+	override name = "AccountsFailedError";
+	readonly failures: NamedFailure[];
+
+	constructor(failures: NamedFailure[]) {
+		super(failures.map(({ account, error }) => `${account}: ${error}`).join(" "));
+		this.failures = failures;
+	}
+}
+
 export function accountFailure(account: Account, error: unknown): AccountFailure {
 	accountLogger(account.key).warn({ err: error }, "Reading an account's receipts failed");
 	return {
 		ok: false,
 		error: error instanceof Error ? error.message : String(error),
-		needsLogin: error instanceof SessionExpiredError,
+		needsLogin: error instanceof SessionExpiredError || error instanceof LidlLoginError,
 	};
 }
 
@@ -54,9 +66,5 @@ export async function syncAccounts(params: SyncAccountsParams): Promise<AccountS
 	}
 	if (errors.length < results.length) return results;
 	if (errors.length === 1) throw errors[0];
-	throw new Error(
-		failuresOf(results)
-			.map(({ account, error }) => `${account}: ${error}`)
-			.join(" "),
-	);
+	throw new AccountsFailedError(failuresOf(results));
 }

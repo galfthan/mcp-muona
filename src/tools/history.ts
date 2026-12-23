@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { configuredAccounts, hasSeveralAccounts, selectAccounts } from "../accounts.ts";
 import { defaultSyncRange, helsinkiTodayDate } from "../date-range.ts";
+import { syncLidlAccounts } from "../store/lidl-sync.ts";
 import {
 	getStats,
 	listStoredAccounts,
@@ -19,7 +20,8 @@ import {
 	severalAccountsNote,
 } from "./accounts.ts";
 import { LOCAL_READ, WRITE } from "./annotations.ts";
-import { chainInput, ONLY_THIS_CHAIN } from "./chains.ts";
+import { accountsAtLidl, chainInput, ONLY_THIS_CHAIN } from "./chains.ts";
+import { syncChains } from "./sync-chains.ts";
 import { ok, run } from "./tool-result.ts";
 
 const DATE = z
@@ -40,7 +42,11 @@ export function registerHistoryTools(server: McpServer): void {
 				"s_etukortti_session_status if this fails. Without dates it fetches only what is new: " +
 				"from the day before the last successfully synced day through today (the last ~2 " +
 				"months the first time). Pass dates only to backfill an older period; the background " +
-				"auto-sync keeps recent days current, so a routine call needs no dates." +
+				"auto-sync keeps recent days current, so a routine call needs no dates.\n" +
+				"With a Lidl login it also fetches Lidl's new receipts, whatever the dates: `lidl` has " +
+				"that result. The first runs bring Lidl's older receipts in shares; call again while " +
+				"`historyComplete` is false. A chain that failed is named in `problems`, and the other " +
+				"one's receipts are stored all the same." +
 				(hasSeveralAccounts()
 					? " Syncs all accounts, one after the other; `accounts` has the full result of each, " +
 						"`failedAccounts` names what failed, and the top-level counts are sums. It is an " +
@@ -52,10 +58,12 @@ export function registerHistoryTools(server: McpServer): void {
 				),
 				endDate: DATE.optional().describe("Last day to sync (default: today)"),
 				...accountInput(ONLY_THIS_ACCOUNT),
+				...chainInput(ONLY_THIS_CHAIN),
 			}),
 		},
-		async ({ startDate, endDate, account }) =>
+		async ({ startDate, endDate, account, chain }) =>
 			run("Error syncing receipts", async () => {
+				const atLidl = accountsAtLidl(account, chain);
 				const today = helsinkiTodayDate();
 				const fallback = defaultSyncRange();
 				const rangeOf = (key: string) =>
@@ -63,14 +71,18 @@ export function registerHistoryTools(server: McpServer): void {
 				// Taken before the sync, which moves the day it starts from.
 				const accounts = selectAccounts(account);
 				const ranges = new Map(accounts.map(({ key }) => [key, rangeOf(key)]));
-				const results = await syncAccounts({
-					accounts,
-					optionsFor(key) {
-						const range = ranges.get(key) ?? rangeOf(key);
-						return { startDate: range.startDate, endDate: range.endDate, today };
-					},
-				});
-				return ok(describeSync(results, ranges));
+				const syncSGroup = async () => {
+					const results = await syncAccounts({
+						accounts,
+						optionsFor(key) {
+							const range = ranges.get(key) ?? rangeOf(key);
+							return { startDate: range.startDate, endDate: range.endDate, today };
+						},
+					});
+					return describeSync(results, ranges);
+				};
+				const syncLidl = atLidl.length > 0 ? () => syncLidlAccounts(atLidl) : null;
+				return ok(await syncChains({ chain, syncSGroup, syncLidl }));
 			}),
 	);
 

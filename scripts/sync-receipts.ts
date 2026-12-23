@@ -1,15 +1,18 @@
 // CLI wrapper around syncAccounts (see `bun run sync`). Fetches every account's
 // receipt summaries and details from the S-Etukortti API into the local database
-// (see src/store/receipts-db.ts) and prints a human-readable summary.
+// (see src/store/receipts-db.ts), then the new Lidl receipts of those with a
+// Lidl login, and prints a human-readable summary.
 //
 // Usage: bun run scripts/sync-receipts.ts [--start YYYY-MM-DD] [--end YYYY-MM-DD]
 // Without dates: from the day before the last successfully synced day through
 // today, or from the 1st of the month two months ago when nothing is synced
 // yet (Europe/Helsinki). A missing --start or --end falls back to the latter.
 
-import { configuredAccounts } from "../src/accounts.ts";
+import { type Account, configuredAccounts } from "../src/accounts.ts";
 import { defaultSyncRange, helsinkiTodayDate } from "../src/date-range.ts";
+import { hasLidlLogin } from "../src/lidl/session.ts";
 import { logger } from "../src/logger.ts";
+import { syncLidlAccounts } from "../src/store/lidl-sync.ts";
 import { closeDb } from "../src/store/receipts-db.ts";
 import type { SyncSummary } from "../src/store/sync.ts";
 import { syncAccounts } from "../src/store/sync-accounts.ts";
@@ -29,7 +32,7 @@ function parseArgs(argv: string[]): { startDate?: string; endDate?: string } {
 	return result;
 }
 
-function report(summary: SyncSummary): void {
+function report(summary: Omit<SyncSummary, "months">): void {
 	say(`Summaries upserted: ${summary.summariesUpserted}`);
 	say(`Details fetched: ${summary.detailsFetched}`);
 	say(`Parser mismatches: ${summary.parserMismatches.length}`);
@@ -40,6 +43,25 @@ function report(summary: SyncSummary): void {
 	}
 	say(`Errors: ${summary.errors.length}`);
 	for (const err of summary.errors) say(`  - ${err.receiptId}: ${err.message}`);
+}
+
+// First, since the S-group's sync ends the run when no account can be read.
+async function syncLidl(accounts: Account[]): Promise<boolean> {
+	let clean = true;
+	const atLidl = accounts.filter(({ key }) => hasLidlLogin(key));
+	for (const { account, outcome } of await syncLidlAccounts(atLidl)) {
+		say(accounts.length > 1 ? `== Lidl, ${account.name}` : "== Lidl");
+		if (!outcome.ok) {
+			clean = false;
+			say(`Failed: ${outcome.error}`);
+			continue;
+		}
+		const { summary } = outcome;
+		report(summary);
+		if (!summary.historyComplete) say("Older receipts are left: run this again.");
+		clean &&= summary.errors.length === 0 && summary.parserMismatches.length === 0;
+	}
+	return clean;
 }
 
 async function main(): Promise<void> {
@@ -60,6 +82,7 @@ async function main(): Promise<void> {
 	}
 
 	logger.info({ ranges: [...ranges] }, "Starting receipt sync");
+	let clean = await syncLidl(accounts);
 	const results = await syncAccounts({
 		accounts,
 		optionsFor(key) {
@@ -68,7 +91,6 @@ async function main(): Promise<void> {
 		},
 	});
 
-	let clean = true;
 	for (const { account, outcome } of results) {
 		if (accounts.length > 1) say(`\n== ${account.name}`);
 		if (!outcome.ok) {
