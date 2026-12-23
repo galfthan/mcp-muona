@@ -5,6 +5,8 @@ import { article, discount, receiptHtml } from "./test-fakes.ts";
 
 const parse = (...lines: string[]) => parseLidlReceipt(receiptHtml(lines)).parsed;
 
+const milk = article({ line: 1, id: "1", name: "Maito", price: "1,00", quantity: "2" });
+
 describe("articles", () => {
 	test("pieces, one piece and a weight, each counted once", () => {
 		const { items, total, unparsedLines } = parse(
@@ -90,8 +92,6 @@ describe("articles", () => {
 });
 
 describe("discounts", () => {
-	const milk = article({ line: 1, id: "1", name: "Maito", price: "1,00", quantity: "2" });
-
 	test("lower the total of the article above, whatever its minus is", () => {
 		for (const minus of ["-", "&#8211;", "&ndash;", "&minus;", "\u2212", "&#x2013;"]) {
 			expect(parse(milk, discount(3, "Lidl Plus -alennus", `${minus}0,40`)).items).toEqual([
@@ -127,6 +127,41 @@ describe("discounts", () => {
 			["Alennus: 5 € ostoksista", -5],
 		]);
 		expect(total).toBe(-3);
+	});
+});
+
+describe("lines printed as one text", () => {
+	const line = (n: number, text: string) => `<span id="purchase_list_line_${n}">${text}</span>`;
+
+	test("a bottle refund is a line of its own", () => {
+		const { items, total } = parse(milk, line(3, "Panttipalautus            &minus;1,85  A"));
+		expect(items.map((i) => [i.name, i.total])).toEqual([
+			["Maito", 2],
+			["Panttipalautus", -1.85],
+		]);
+		expect(total).toBe(0.15);
+	});
+
+	test("a coupon after the subtotal is off the whole receipt, not the last article", () => {
+		const subtotal =
+			'<span id="purchase_list_line_4" class="css_bold">V&auml;lisumma</span>' +
+			'<span id="purchase_list_line_4">      </span><span id="purchase_list_line_4" class="css_bold">2,00</span>';
+		const { items, total, unparsedLines } = parse(
+			milk,
+			line(3, "          -------"),
+			subtotal,
+			line(5, "Bonuskuponki                      &minus;1,00"),
+		);
+		expect(items.map((i) => [i.name, i.total])).toEqual([
+			["Maito", 2],
+			["Alennus: Bonuskuponki", -1],
+		]);
+		expect(total).toBe(1);
+		expect(unparsedLines).toEqual([]);
+	});
+
+	test("a weight without attributes is no line of its own", () => {
+		expect(parse(milk, line(3, "   0,692 kg x  1,99 EUR/kg")).unparsedLines).toEqual([]);
 	});
 });
 

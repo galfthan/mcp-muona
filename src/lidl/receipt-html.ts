@@ -20,6 +20,11 @@ const AMOUNT = new RegExp(`^(${MINUS}?)\\s*(\\d[\\d ]*[.,]\\d{2})\\s*(${MINUS}?)
 const QUANTITY_LINE =
 	/^\s*[-\u2212]?\d+(?:[.,]\d+)?\s*(?:kg|kpl|st|l)?\s*[x×@*]\s*\D?\s*\d+[.,]\d+\s*(?:€|EUR)?\s*(?:\/\s*\w+)?\s*$/i;
 
+// A line printed as one text: "Panttipalautus            −1,85  A".
+const PRINTED_LINE = /^(\S.*?)\s{2,}(\S.*)$/;
+const SUBTOTAL = /^V[äÄ]lisumma/i;
+const DEPOSIT_REFUND = /palautus/i;
+
 function parseNumber(text: string | undefined): number | null {
 	if (text === undefined) return null;
 	const plain = text
@@ -116,6 +121,19 @@ function parseItems(spans: Span[]): { items: ReceiptItem[]; unparsedLines: strin
 		const texts = parts.map(({ text }) => text.trim()).filter((text) => text !== "");
 		// Blank, or only the currency above the prices.
 		if (!/[\p{L}\d]/u.test(texts.join(""))) return;
+		const [only = ""] = texts;
+		if (SUBTOTAL.test(only)) return;
+		// Bottles returned, and coupons off the whole receipt after the subtotal:
+		// neither belongs to the article above.
+		const printed = texts.length === 1 ? PRINTED_LINE.exec(only) : null;
+		const taken = parseAmount(printed?.[2] ?? "");
+		if (printed && taken !== null && taken < 0) {
+			const name = (printed[1] ?? "").trim();
+			if (DEPOSIT_REFUND.test(name)) items.push({ name, total: taken, notes: [] });
+			else addDiscount(items, null, name, taken);
+			return;
+		}
+		if (texts.length === 1 && QUANTITY_LINE.test(only)) return;
 		const amount = parseAmount(texts.at(-1) ?? "");
 		const label = texts.slice(0, -1).join(" ");
 		const isDiscount = parts.some(({ classes }) => classes.includes("discount"));
