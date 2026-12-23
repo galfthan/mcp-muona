@@ -12,6 +12,7 @@ import type {
 	CallbackExchange,
 	CallbackFlowObservation,
 	CallbackFlowTarget,
+	CallbackLanding,
 	Cancel,
 	Clock,
 	CsrfObservation,
@@ -245,6 +246,9 @@ export class FakeIdp implements IdpDriver {
 	overlaps = 0;
 	// Where a callback flow (S-ostoslista) lands once the IdP lets it through.
 	callbackUrl = "https://kirjautuminen.s-ostoslista.fi/callback?response=ok&nonce=n1";
+	// What a web app's page (S-kaupat) has in localStorage when it is back;
+	// null: it came back without a login.
+	webAppStored: string | null = null;
 	callbackFlows: string[] = [];
 	// Opens asked to go through the IdP whatever the app session says; the
 	// real adapter drops the s-etukortti.fi cookies for that.
@@ -333,7 +337,7 @@ export class FakeIdp implements IdpDriver {
 				if (!target.isCallback(this.callbackUrl)) {
 					return { kind: "failed", reason: "timeout", detail: "No callback was reached." };
 				}
-				return { kind: "callback", url: this.callbackUrl };
+				return this.callback();
 			case "otp":
 				this.otpEmails++;
 				return { kind: "human_step", screen: { kind: "otp" }, where };
@@ -408,9 +412,14 @@ export class FakeIdp implements IdpDriver {
 		return true;
 	}
 
-	private land(): { kind: "returned_to_app" } | { kind: "callback"; url: string } {
+	private callback(): CallbackLanding {
+		if (this.webAppStored === null) return { kind: "callback", url: this.callbackUrl };
+		return { kind: "callback", url: this.callbackUrl, stored: this.webAppStored };
+	}
+
+	private land(): { kind: "returned_to_app" } | CallbackLanding {
 		// The IdP sends the human back to whichever service started the flow.
-		if (this.pageTarget) return { kind: "callback", url: this.callbackUrl };
+		if (this.pageTarget) return this.callback();
 		if (this.landingRevivesSite) this.site.alive = true;
 		return { kind: "returned_to_app" };
 	}

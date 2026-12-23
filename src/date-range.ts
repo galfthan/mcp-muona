@@ -76,3 +76,22 @@ export function finnishDay(timestamp: string): string {
 		? helsinkiDateOf(new Date(timestamp))
 		: timestamp.slice(0, 10);
 }
+
+// An instant with an offset, rewritten to Helsinki time so that nobody reads a
+// UTC hour as a Finnish one. Anything else is returned as it is.
+export function inFinnishTime(timestamp: string): string {
+	const instant = new Date(timestamp);
+	if (!/T.*(Z|[+-]\d{2}:?\d{2})$/.test(timestamp) || Number.isNaN(instant.getTime())) {
+		return timestamp;
+	}
+	const parts = new Intl.DateTimeFormat("en-GB", {
+		timeZone: "Europe/Helsinki",
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit",
+		timeZoneName: "longOffset",
+	}).formatToParts(instant);
+	const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+	const time = `${get("hour")}:${get("minute")}:${get("second")}`;
+	return `${helsinkiDateOf(instant)}T${time}${get("timeZoneName").replace("GMT", "")}`;
+}

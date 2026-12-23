@@ -1,5 +1,5 @@
-// Silent logins to other S-group services through the shared IdP (today
-// S-ostoslista). They ride the same S-tunnus SSO session as the S-Etukortti
+// Silent logins to other S-group services through the shared IdP (S-ostoslista
+// and S-kaupat). They ride the same S-tunnus SSO session as the S-Etukortti
 // relogin, so they obey the same gate and take the IdP lease exclusively: a
 // flow that reaches a recognised human step sets the relogin block, and the
 // block declines every automatic flow until a human login through the IdP
@@ -15,20 +15,21 @@ import type { LoginFlow } from "./login.ts";
 import type {
 	CallbackFlowObservation,
 	CallbackFlowTarget,
+	CallbackLanding,
 	Clock,
 	IdpDriver,
 	SessionStore,
 } from "./ports.ts";
 
-export type SilentIdpFlowName = Extract<LeaseHolder, "ostoslista">;
+export type SilentIdpFlowName = Extract<LeaseHolder, "ostoslista" | "skaupat">;
 
 type Decline = Extract<ReloginDecision, { kind: "decline" }>;
 
 export type SilentIdpFlowOutcome =
-	| { kind: "callback"; url: string }
-	// Never cooling_down or still_unauthorized in practice: these flows run on
-	// a human's request, and both holds belong to the S-Etukortti relogin's
-	// own attempts.
+	| CallbackLanding
+	// Never cooling_down or still_unauthorized in practice: both holds belong
+	// to the S-Etukortti relogin's own attempts. S-kaupat, whose orders a
+	// dashboard may poll, keeps its own cooldown.
 	| { kind: "declined"; reason: Decline["reason"]; detail: string }
 	// The page was handed over to a human login; its callback will reach
 	// target.exchangeCallback if the human finishes it.
@@ -45,7 +46,10 @@ export type SilentIdpFlowDeps = {
 	handOver: LoginFlow["handOverCallbackFlow"];
 };
 
-const SERVICE_NAMES: Record<SilentIdpFlowName, string> = { ostoslista: "S-ostoslista" };
+const SERVICE_NAMES: Record<SilentIdpFlowName, string> = {
+	ostoslista: "S-ostoslista",
+	skaupat: "S-kaupat",
+};
 
 export function createSilentIdpFlows(
 	deps: SilentIdpFlowDeps,

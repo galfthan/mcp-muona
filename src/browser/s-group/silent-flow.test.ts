@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as z from "zod/v4";
 import { getLoginAges } from "../../store/login-history.ts";
 import { deleteSetting, setSetting } from "../../store/settings.ts";
+import type { CallbackFlowTarget } from "./ports.ts";
 import { RELOGIN_BLOCK_SETTING_KEY, SAVED_EMAIL_SETTING_KEY } from "./store.ts";
 import {
 	deferred,
@@ -359,5 +360,71 @@ describe("ostoslista silent flow — IdP lease", () => {
 		expect(idp.callbackFlows).toHaveLength(0);
 		expect(idp.otpEmails).toBe(1);
 		expect((await session.login.state()).phase).toBe("awaiting_otp");
+	});
+});
+
+// S-kaupat's page keeps its login in localStorage, so the flow hands over what
+// the page stored along with the landing.
+describe("skaupat silent flow", () => {
+	const landingUrl = "https://www.s-kaupat.fi/tilaus/historia";
+
+	function skaupatTarget(): CallbackFlowTarget & { exchanged: (string | undefined)[] } {
+		const exchanged: (string | undefined)[] = [];
+		return {
+			startUrl: landingUrl,
+			isCallback: (url) => url.startsWith("https://www.s-kaupat.fi/"),
+			exchanged,
+			async exchangeCallback(_url, stored) {
+				exchanged.push(stored);
+				return stored === undefined ? { ok: false, detail: "no login" } : { ok: true };
+			},
+		};
+	}
+
+	test("an alive SSO returns the landing with the stored login", async () => {
+		const { idp, session } = harness();
+		idp.callbackUrl = landingUrl;
+		idp.webAppStored = "stored-login";
+		expect(await session.runSilentIdpFlow("skaupat", skaupatTarget())).toEqual({
+			kind: "callback",
+			url: landingUrl,
+			stored: "stored-login",
+		});
+		expect(session.report().idpLease).toEqual({ exclusive: null, shared: 0 });
+	});
+
+	test("a human step blocks every automatic flow and names S-kaupat", async () => {
+		const { site, idp, session } = harness();
+		idp.afterEmail = "otp";
+		const outcome = await session.runSilentIdpFlow("skaupat", skaupatTarget());
+		expect(outcome.kind).toBe("needs_human");
+		expect(session.report().autoRelogin.blockedReason).toContain("S-kaupat");
+		site.expire();
+		await expectExpired(session.get("/a", {}, BodySchema), "login_in_progress");
+		expect((await session.runSilentIdpFlow("ostoslista", OSTOSLISTA)).kind).toBe("declined");
+		expect(idp.otpEmails).toBe(1);
+	});
+
+	test("the human's code delivers the stored login to S-kaupat and lifts the block", async () => {
+		const { idp, session } = harness();
+		const target = skaupatTarget();
+		idp.afterEmail = "otp";
+		idp.callbackUrl = landingUrl;
+		idp.webAppStored = "stored-login";
+		await session.runSilentIdpFlow("skaupat", target);
+		expect((await session.login.submitOtp("123456")).phase).toBe("logged_in");
+		expect(target.exchanged).toEqual(["stored-login"]);
+		expect(session.report().autoRelogin.blockedReason).toBeNull();
+	});
+
+	test("a page that is back without a login fails the login and keeps the block", async () => {
+		const { idp, session } = harness();
+		const target = skaupatTarget();
+		idp.afterEmail = "otp";
+		idp.callbackUrl = landingUrl;
+		await session.runSilentIdpFlow("skaupat", target);
+		expect((await session.login.submitOtp("123456")).phase).toBe("failed");
+		expect(target.exchanged).toEqual([undefined]);
+		expect(session.report().autoRelogin.blockedReason).not.toBeNull();
 	});
 });
