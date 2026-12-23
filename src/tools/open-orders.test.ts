@@ -24,7 +24,8 @@ import {
 	upsertReceiptSummary,
 } from "../store/receipts-db.ts";
 import { closeSettingsDb } from "../store/settings.ts";
-import { createOpenOrderReader, registerOpenOrdersTool } from "./open-orders.ts";
+import { cachedForAMinute } from "./minute-cache.ts";
+import { registerOpenOrdersTool } from "./open-orders.ts";
 
 let dir: string;
 
@@ -54,15 +55,10 @@ function configure(accounts: unknown): void {
 const order = (orderNumber: string, date: string): OpenOrder => ({
 	orderNumber,
 	store: "Prisma Testilä",
-	orderedAt: null,
-	modifiedAt: null,
 	delivery: { date, from: "16:00", to: "18:00", method: "PICKUP" },
 	orderStatus: "OPEN",
-	deliveryStatus: null,
 	canStillChange: true,
-	changeDeadline: null,
 	total: 10,
-	contents: null,
 });
 
 type Answers = Record<string, OpenOrder[] | Error>;
@@ -94,7 +90,7 @@ async function call(
 	args: Record<string, unknown> = {},
 ) {
 	const server = new McpServer({ name: "test", version: "0" });
-	registerOpenOrdersTool(server, createOpenOrderReader(fetchOrders));
+	registerOpenOrdersTool(server, cachedForAMinute(fetchOrders));
 	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 	await server.connect(serverTransport);
 	const client = new Client({ name: "open-orders-test", version: "0" });
@@ -176,38 +172,6 @@ describe("get_open_orders", () => {
 		expect(result.orders[0]).not.toHaveProperty("account");
 		expect(result.accounts).toHaveLength(1);
 		expect(result.accounts[0]).not.toHaveProperty("account");
-	});
-});
-
-describe("createOpenOrderReader", () => {
-	test("reuses an answer for a minute, and says when it was fetched", async () => {
-		let time = Date.parse("2026-07-20T12:00:00Z");
-		let asked = 0;
-		const read = createOpenOrderReader(
-			async () => {
-				asked++;
-				return [];
-			},
-			() => time,
-		);
-		await Promise.all([read("main"), read("main")]);
-		time += 59_000;
-		expect((await read("main")).fetchedAt).toBe("2026-07-20T15:00:00+03:00");
-		expect(asked).toBe(1);
-		time += 1_000;
-		expect((await read("main")).fetchedAt).toBe("2026-07-20T15:01:00+03:00");
-		await read("second");
-		expect(asked).toBe(3);
-	});
-
-	test("asks again after a failure", async () => {
-		let asked = 0;
-		const read = createOpenOrderReader(async () => {
-			if (++asked === 1) throw new Error("HTTP 502");
-			return [];
-		});
-		await expect(read("main")).rejects.toThrow("HTTP 502");
-		expect((await read("main")).orders).toEqual([]);
 	});
 });
 

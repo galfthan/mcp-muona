@@ -23,10 +23,16 @@ import {
 	type SilentIdpFlowOutcome,
 	sGroupAccount,
 } from "./s-group/index.ts";
+import {
+	errorCodes,
+	type Fetch,
+	isUnauthorized,
+	ORIGIN,
+	operationName,
+	post,
+	readData,
+} from "./s-kaupat-api.ts";
 
-const ORIGIN = "https://www.s-kaupat.fi";
-const API_URL = "https://api.s-kaupat.fi/";
-const API_TIMEOUT = 20_000;
 const STORAGE_KEY = "session-storage";
 
 const MAX_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -135,34 +141,6 @@ export function parseStoredSession(stored: string): SKaupatTokens | null {
 	return { accessToken, refreshToken: refreshToken ?? null };
 }
 
-const EnvelopeSchema = z.object({
-	data: z.unknown().optional(),
-	errors: z
-		.array(
-			z.object({
-				extensions: z
-					.object({ code: z.string().nullish(), errorType: z.string().nullish() })
-					.nullish(),
-			}),
-		)
-		.nullish(),
-});
-type Answer = { status: number; envelope: z.infer<typeof EnvelopeSchema> | null };
-
-const UNAUTHENTICATED_CODES = new Set(["UNAUTHENTICATED", "http_401"]);
-
-function isUnauthorized({ status, envelope }: Answer): boolean {
-	if (status === 401) return true;
-	return (envelope?.errors ?? []).some((e) => UNAUTHENTICATED_CODES.has(e.extensions?.code ?? ""));
-}
-
-// Codes only: the message of a GraphQL error may quote what was asked for.
-function errorCodes(envelope: Answer["envelope"]): string[] {
-	return (envelope?.errors ?? []).map(
-		(e) => e.extensions?.errorType ?? e.extensions?.code ?? "unknown",
-	);
-}
-
 export const REFRESH_TOKENS_QUERY = `query GetRemoteAuthenticationTokens($refreshToken: String) {
 	authTokens(refreshToken: $refreshToken) { accessToken refreshToken }
 }`;
@@ -187,7 +165,7 @@ export type SKaupatSessionDeps = {
 	tokens: SKaupatTokenStore;
 	runFlow(target: CallbackFlowTarget): Promise<SilentIdpFlowOutcome>;
 	now(): number;
-	fetch(url: string, init: RequestInit): Promise<Response>;
+	fetch: Fetch;
 };
 
 export function createSKaupatSession(deps: SKaupatSessionDeps): SKaupatSession {
@@ -196,31 +174,6 @@ export function createSKaupatSession(deps: SKaupatSessionDeps): SKaupatSession {
 	let loginInFlight: Promise<void> | null = null;
 	let refreshInFlight: Promise<boolean> | null = null;
 	let failures = { count: 0, until: 0 };
-
-	async function post(
-		document: string,
-		variables: Record<string, unknown>,
-		accessToken: string | null,
-	): Promise<Answer> {
-		const res = await deps.fetch(API_URL, {
-			method: "POST",
-			headers: {
-				"content-type": "application/json",
-				"accept-language": "fi",
-				"x-client-name": "skaupat-web",
-				"x-client-version": "production-muona",
-				Origin: ORIGIN,
-				Referer: `${ORIGIN}/`,
-				// The bare token: this API takes no "Bearer" prefix.
-				...(accessToken ? { authorization: accessToken } : {}),
-			},
-			body: JSON.stringify({ operationName: operationName(document), query: document, variables }),
-			signal: AbortSignal.timeout(API_TIMEOUT),
-		});
-		const body: unknown = await res.json().catch(() => null);
-		const parsed = EnvelopeSchema.safeParse(body);
-		return { status: res.status, envelope: parsed.success ? parsed.data : null };
-	}
 
 	const target: CallbackFlowTarget = {
 		startUrl: `${ORIGIN}/tilaus/historia`,
@@ -316,7 +269,12 @@ export function createSKaupatSession(deps: SKaupatSessionDeps): SKaupatSession {
 	// error or an answer of an unknown kind throws and keeps the tokens.
 	async function runRefresh(refreshToken: string): Promise<boolean> {
 		logger.info("Refreshing the S-kaupat tokens");
-		const { status, envelope } = await post(REFRESH_TOKENS_QUERY, { refreshToken }, null);
+		const { status, envelope } = await post(
+			deps.fetch,
+			REFRESH_TOKENS_QUERY,
+			{ refreshToken },
+			null,
+		);
 		const codes = errorCodes(envelope);
 		const parsed = RefreshDataSchema.safeParse(envelope?.data);
 		if (parsed.success && parsed.data.authTokens) {
@@ -366,48 +324,29 @@ export function createSKaupatSession(deps: SKaupatSessionDeps): SKaupatSession {
 			const started = now();
 			const known = tokens.load();
 			let current = known ?? (await loggedInTokens());
-			let answer = await post(document, variables, current.accessToken);
+			let answer = await post(deps.fetch, document, variables, current.accessToken);
 			if (known && isUnauthorized(answer)) {
 				logger.info({ op, status: answer.status }, "S-kaupat call unauthorized, renewing tokens");
 				const renewed = await renew(current);
 				if (renewed) {
 					current = renewed;
-					answer = await post(document, variables, current.accessToken);
+					answer = await post(deps.fetch, document, variables, current.accessToken);
 				}
 				if (isUnauthorized(answer)) {
 					current = await loggedInTokens();
-					answer = await post(document, variables, current.accessToken);
+					answer = await post(deps.fetch, document, variables, current.accessToken);
 				}
 			}
 			if (isUnauthorized(answer)) throw flowFailed("s-kaupat.fi refused the new login.");
 			failures.count = 0;
 			const { status, envelope } = answer;
 			const codes = errorCodes(envelope);
-			if (status !== 200 || envelope?.data == null) {
-				logger.warn({ op, status, codes }, "S-kaupat call failed");
-				throw new Error(
-					`S-kaupat ${op} failed: HTTP ${status}, errors: ${codes.join(", ") || "none"}`,
-				);
-			}
-			if (codes.length > 0) logger.warn({ op, codes }, "S-kaupat returned data with errors");
-			const parsed = schema.safeParse(envelope.data);
-			if (!parsed.success) {
-				const where = parsed.error.issues.map((issue) => issue.path.join(".")).join(", ");
-				throw new Error(
-					`S-kaupat ${op} answered in a form Muona does not know (${where}); Muona needs an update.`,
-				);
-			}
+			if (codes.length > 0) logger.warn({ op, status, codes }, "S-kaupat answered with errors");
+			const data = readData(op, answer, schema);
 			logger.info({ op, status, ms: now() - started }, "S-kaupat GraphQL call");
-			return parsed.data;
+			return data;
 		},
 	};
-}
-
-function operationName(document: string): string {
-	const name = /^query (\w+)/.exec(document)?.[1];
-	// Orders, cart, profile and cards are never changed from here.
-	if (!name) throw new Error("S-kaupat calls are reads only: the document must be a named query");
-	return name;
 }
 
 const sessions = new Map<string, SKaupatSession>();

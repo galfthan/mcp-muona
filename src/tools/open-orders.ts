@@ -3,45 +3,14 @@ import * as z from "zod/v4";
 import { type Account, selectAccounts } from "../accounts.ts";
 import { deliveryKey, fetchOpenOrders, type OpenOrder } from "../browser/s-kaupat-orders.ts";
 import { SKaupatLoginError } from "../browser/s-kaupat-session.ts";
-import { inFinnishTime } from "../date-range.ts";
 import { accountLogger } from "../logger.ts";
 import { accountField, accountInput, ONLY_THIS_ACCOUNT, severalAccountsNote } from "./accounts.ts";
 import { READ } from "./annotations.ts";
+import { type Cached, cachedForAMinute } from "./minute-cache.ts";
 import { okCompact, run } from "./tool-result.ts";
 
-// So that a dashboard may ask as often as it likes.
-const CACHE_MS = 60_000;
-
-type Fetched = { orders: OpenOrder[]; fetchedAt: string };
+type Fetched = Cached<OpenOrder[]>;
 export type OpenOrderReader = (account: string) => Promise<Fetched>;
-
-// Answers only: a failure is asked again, so a login shows at once. Callers at
-// the same time share one request.
-export function createOpenOrderReader(
-	fetchOrders: (account: string) => Promise<OpenOrder[]> = fetchOpenOrders,
-	now: () => number = Date.now,
-): OpenOrderReader {
-	const answers = new Map<string, { at: number; answer: Fetched }>();
-	const inFlight = new Map<string, Promise<Fetched>>();
-
-	async function ask(account: string): Promise<Fetched> {
-		const orders = await fetchOrders(account);
-		const at = now();
-		const answer = { orders, fetchedAt: inFinnishTime(new Date(at).toISOString()) };
-		answers.set(account, { at, answer });
-		return answer;
-	}
-
-	return (account) => {
-		const known = answers.get(account);
-		if (known && now() - known.at < CACHE_MS) return Promise.resolve(known.answer);
-		const running = inFlight.get(account);
-		if (running) return running;
-		const asked = ask(account).finally(() => inFlight.delete(account));
-		inFlight.set(account, asked);
-		return asked;
-	};
-}
 
 type AccountAnswer =
 	| { account: Account; checked: true; fetched: Fetched }
@@ -68,7 +37,7 @@ export async function openOrders(accounts: Account[], read: OpenOrderReader) {
 	const orders = answers
 		.flatMap((answer) =>
 			answer.checked
-				? answer.fetched.orders.map((order) => ({ ...accountField(answer.account.key), ...order }))
+				? answer.fetched.value.map((order) => ({ ...accountField(answer.account.key), ...order }))
 				: [],
 		)
 		.sort((a, b) => deliveryKey(a).localeCompare(deliveryKey(b)));
@@ -81,14 +50,14 @@ export async function openOrders(accounts: Account[], read: OpenOrderReader) {
 			...accountField(answer.account.key),
 			checked: answer.checked,
 			...(answer.checked
-				? { openOrders: answer.fetched.orders.length, fetchedAt: answer.fetched.fetchedAt }
+				? { openOrders: answer.fetched.value.length, fetchedAt: answer.fetched.fetchedAt }
 				: { error: answer.error, needsLogin: answer.needsLogin }),
 		})),
 	};
 }
 
 // One for the process: every MCP client session registers the tools anew.
-const readOnceAMinute = createOpenOrderReader();
+const readOnceAMinute = cachedForAMinute((account) => fetchOpenOrders(account));
 
 export function registerOpenOrdersTool(
 	server: McpServer,
@@ -108,11 +77,12 @@ export function registerOpenOrdersTool(
 				"delivered order appears there as an S-Etukortti receipt. Contents and prices can still " +
 				"change; `priceNotes` has the shop's own remarks on that. In `contents`, `lines`, `fees` " +
 				"and `discounts` add up to `total`, `unexplained` being any difference; " +
-				"`discountsInPrices` are already in the line prices. `contents` null: the order exists, " +
-				"but its lines could not be read (`contentsError`).\n" +
-				"`canStillChange` says whether the shop still lets the user change or cancel the order, " +
-				"`changeDeadline` until when; without a deadline the shop only says about 24 hours before " +
-				"delivery. Muona never changes an order: the user does it at s-kaupat.fi or in its app.\n" +
+				"`discountsInPrices` are already in the line prices. Without `contents` the order " +
+				"exists, but its lines could not be read (`contentsError`).\n" +
+				"`canStillChange` and `canStillCancel` say whether the shop still lets the user do so now, " +
+				"`changeDeadline` until when changes are taken, `slotClosesAt` when the shop stops taking " +
+				"orders for that delivery window. A field the shop does not give is left out: say it is " +
+				"not known, do not guess it. Muona never changes an order: the user does it at s-kaupat.fi or in its app.\n" +
 				"Check `accounts` before saying there are no orders: with `checked` false that account " +
 				"could not be asked, for the reason in `error`, and `complete` is false. With `needsLogin` " +
 				"the human must finish the S-Etukortti login first (s_etukortti_login_start)." +

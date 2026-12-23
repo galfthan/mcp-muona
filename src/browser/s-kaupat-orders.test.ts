@@ -3,6 +3,8 @@ import {
 	deliveryWindow,
 	fetchOpenOrders,
 	isOpen,
+	newestOrderArea,
+	ORDER_AREA_QUERY,
 	ORDER_HISTORY_QUERY,
 	ORDER_QUERY,
 	parseEuros,
@@ -44,6 +46,13 @@ const detail = (total: string, cartItems: unknown[], summary: Record<string, unk
 	deliveryStatus: "UNKNOWN",
 	modifiedAt: "2026-07-19T08:00:00Z",
 	isModifiable: true,
+	isCancelable: true,
+	deliverySlot: {
+		startDateTime: "2026-07-21T16:00:00.000+03:00",
+		endDateTime: "2026-07-21T18:00:00.000+03:00",
+		closingTimestamp: "2026-07-20T17:00:00Z",
+		modificationTimestamp: "2026-07-20T18:00:00Z",
+	},
 	cartItems,
 	summary: { total: euros(total), disclaimer: ["Testihuomautus"], ...summary },
 });
@@ -71,7 +80,7 @@ async function contentsOf(raw: unknown) {
 
 describe("S-kaupat queries", () => {
 	test("are reads that ask for no personal, payment or tracking field", () => {
-		for (const document of [ORDER_HISTORY_QUERY, ORDER_QUERY]) {
+		for (const document of [ORDER_HISTORY_QUERY, ORDER_QUERY, ORDER_AREA_QUERY]) {
 			expect(document).toStartWith("query ");
 			expect(document).not.toMatch(
 				/customer|accessToken|address|phone|email|payment|card|tracking|additionalInfo|invoice|mutation/i,
@@ -157,7 +166,9 @@ describe("fetchOpenOrders", () => {
 			orderStatus: "OPEN",
 			deliveryStatus: "UNKNOWN",
 			canStillChange: true,
+			canStillCancel: true,
 			changeDeadline: "2026-07-20T21:00:00+03:00",
+			slotClosesAt: "2026-07-20T20:00:00+03:00",
 			total: 2.5,
 			contents: {
 				lines: [
@@ -178,10 +189,27 @@ describe("fetchOpenOrders", () => {
 		});
 	});
 
-	test("the single order's word on changing it wins, and closes the deadline", async () => {
-		const raw = { ...detail("2,50 €", [line()]), isModifiable: false };
+	test("the single order's word on changing it wins over the list's", async () => {
+		const raw = { ...detail("2,50 €", [line()]), isModifiable: false, isCancelable: false };
 		const [order] = await shop([listed()], { "order-1": raw }).fetch();
-		expect(order).toMatchObject({ canStillChange: false, changeDeadline: null });
+		expect(order).toMatchObject({ canStillChange: false, canStillCancel: false });
+	});
+
+	test("leaves out what the service does not give", async () => {
+		const bare = { id: "order-1", deliveryDate: "2026-07-21", orderStatus: "OPEN" };
+		const [order] = await shop([bare], { "order-1": { cartItems: [] } }).fetch();
+		expect(JSON.parse(JSON.stringify(order))).toEqual({
+			delivery: { date: "2026-07-21" },
+			orderStatus: "OPEN",
+			contents: { lines: [], fees: [], discounts: [], discountsInPrices: [], priceNotes: [] },
+		});
+	});
+
+	test("takes the window from the slot when the list has none", async () => {
+		const { fetch } = shop([listed({ deliveryTime: null })], {
+			"order-1": detail("2,50 €", [line()]),
+		});
+		expect((await fetch())[0]?.delivery).toMatchObject({ from: "16:00", to: "18:00" });
 	});
 
 	test("an order cancelled since the list was read is left out", async () => {
@@ -193,15 +221,17 @@ describe("fetchOpenOrders", () => {
 		const { fetch } = shop([listed(), listed({ id: "gone", orderNumber: "101" })], {
 			"order-1": new Error("HTTP 502"),
 		});
-		expect(await fetch()).toMatchObject([
-			{ orderNumber: "100", total: 54.3, contents: null, contentsError: "HTTP 502" },
-			{ orderNumber: "101", contents: null, contentsError: "S-kaupat did not return the order" },
+		const orders = await fetch();
+		expect(orders[0]?.contents).toBeUndefined();
+		expect(orders).toMatchObject([
+			{ orderNumber: "100", total: 54.3, contentsError: "HTTP 502" },
+			{ orderNumber: "101", contentsError: "S-kaupat did not return the order" },
 		]);
 	});
 
 	test("a time that is no window is passed on as the shop words it", async () => {
 		const [order] = await shop([listed({ deliveryTime: "noin tunnissa" })]).fetch();
-		expect(order?.delivery).toMatchObject({ from: null, to: null, timeText: "noin tunnissa" });
+		expect(order?.delivery).toMatchObject({ timeText: "noin tunnissa" });
 	});
 });
 
@@ -249,4 +279,22 @@ describe("order contents", () => {
 		const unclear = await contentsOf(detail("9,99 €", [line()], summary));
 		expect(unclear).toMatchObject({ fees: [], discounts: [off], unexplained: 7.99 });
 	});
+});
+
+test("newestOrderArea asks the newest order only for its area", async () => {
+	const asked: unknown[] = [];
+	const session = (orders: unknown[]): SKaupatSession => ({
+		async query(document, variables, schema) {
+			if (document === ORDER_HISTORY_QUERY) return schema.parse({ userOrders: orders });
+			asked.push([document, variables.id]);
+			return schema.parse({ order: { deliverySlot: { areaId: "area-1" } } });
+		},
+	});
+	const orders = [
+		listed({ id: "old", createdAt: "2026-05-01T08:00:00Z" }),
+		listed({ id: "new", createdAt: "2026-07-01T08:00:00Z" }),
+	];
+	expect(await newestOrderArea("main", session(orders))).toBe("area-1");
+	expect(asked).toEqual([[ORDER_AREA_QUERY, "new"]]);
+	expect(await newestOrderArea("main", session([]))).toBeNull();
 });

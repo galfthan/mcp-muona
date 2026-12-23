@@ -12,14 +12,15 @@ export const ORDER_HISTORY_QUERY = `query GetOrderHistory($domain: Domain, $data
 	userOrders(domain: $domain, dataSources: $dataSources) {
 		id createdAt storeName deliveryDate deliveryTime deliveryMethod
 		deliveryStatus orderStatus orderNumber totalCost
-		isModifiable deliverySlotModificationTimestamp
+		isModifiable isCancelable deliverySlotModificationTimestamp
 	}
 }`;
 const ORDER_HISTORY_VARIABLES = { domain: "S_KAUPAT", dataSources: ["S_KAUPAT"] };
 
 export const ORDER_QUERY = `query GetOrderById($id: ID!) {
 	order(id: $id) {
-		orderStatus deliveryStatus modifiedAt isModifiable
+		orderStatus deliveryStatus createdAt modifiedAt isModifiable isCancelable
+		deliverySlot { startDateTime endDateTime closingTimestamp modificationTimestamp }
 		cartItems { ean name itemCount price priceUnit productType }
 		summary {
 			smallOrderFee { title amount { formatted } }
@@ -46,6 +47,7 @@ const HistorySchema = z.object({
 			orderNumber: z.union([z.string(), z.number()]).nullish(),
 			totalCost: z.number().nullish(),
 			isModifiable: z.boolean().nullish(),
+			isCancelable: z.boolean().nullish(),
 			deliverySlotModificationTimestamp: z.string().nullish(),
 		}),
 	),
@@ -63,8 +65,18 @@ const OrderSchema = z.object({
 		.object({
 			orderStatus: z.string().nullish(),
 			deliveryStatus: z.string().nullish(),
+			createdAt: z.string().nullish(),
 			modifiedAt: z.string().nullish(),
 			isModifiable: z.boolean().nullish(),
+			isCancelable: z.boolean().nullish(),
+			deliverySlot: z
+				.object({
+					startDateTime: z.string().nullish(),
+					endDateTime: z.string().nullish(),
+					closingTimestamp: z.string().nullish(),
+					modificationTimestamp: z.string().nullish(),
+				})
+				.nullish(),
 			cartItems: z.array(
 				z.object({
 					ean: z.string().nullish(),
@@ -112,27 +124,31 @@ export type OrderContents = {
 	priceNotes: string[];
 };
 
+// A field S-kaupat does not give is undefined, and so left out of the answer.
 export type OpenOrder = {
-	orderNumber: string | null;
-	store: string | null;
-	orderedAt: string | null;
-	modifiedAt: string | null;
+	orderNumber?: string;
+	store?: string;
+	orderedAt?: string;
+	modifiedAt?: string;
 	delivery: {
-		date: string | null;
+		date?: string;
 		// Finnish time, HH:MM.
-		from: string | null;
-		to: string | null;
+		from?: string;
+		to?: string;
 		// As the shop words it, when it is not a plain window.
 		timeText?: string;
-		method: string | null;
+		method?: string;
 	};
-	orderStatus: string | null;
-	deliveryStatus: string | null;
-	canStillChange: boolean | null;
-	changeDeadline: string | null;
-	total: number | null;
-	// Null when the order was listed but its contents could not be read.
-	contents: OrderContents | null;
+	orderStatus?: string;
+	deliveryStatus?: string;
+	canStillChange?: boolean;
+	canStillCancel?: boolean;
+	changeDeadline?: string;
+	// When the shop stops taking orders for the same delivery window.
+	slotClosesAt?: string;
+	total?: number;
+	// Missing when the order was listed but its contents could not be read.
+	contents?: OrderContents;
 	contentsError?: string;
 };
 
@@ -257,8 +273,11 @@ export function toContents(raw: RawOrder): OrderContents {
 	return { lines, fees, discounts, discountsInPrices: [], unexplained, priceNotes };
 }
 
-const finnish = (timestamp: string | null | undefined): string | null =>
-	timestamp ? inFinnishTime(timestamp) : null;
+const finnish = (timestamp: string | null | undefined): string | undefined =>
+	timestamp ? inFinnishTime(timestamp) : undefined;
+
+const clockOf = (timestamp: string | null | undefined): string | undefined =>
+	/T(\d{2}:\d{2})/.exec(finnish(timestamp) ?? "")?.[1];
 
 function toOpenOrder(
 	listed: ListedOrder,
@@ -267,26 +286,28 @@ function toOpenOrder(
 ): OpenOrder {
 	const time = listed.deliveryTime ?? "";
 	const window = deliveryWindow(time);
-	const canStillChange = raw?.isModifiable ?? listed.isModifiable ?? null;
+	const slot = raw?.deliverySlot;
 	return {
-		orderNumber: listed.orderNumber == null ? null : String(listed.orderNumber),
-		store: listed.storeName ?? null,
-		orderedAt: finnish(listed.createdAt),
+		orderNumber: listed.orderNumber == null ? undefined : String(listed.orderNumber),
+		store: listed.storeName ?? undefined,
+		orderedAt: finnish(raw?.createdAt ?? listed.createdAt),
 		modifiedAt: finnish(raw?.modifiedAt),
 		delivery: {
-			date: listed.deliveryDate ? finnishDay(listed.deliveryDate) : null,
-			from: window?.from ?? null,
-			to: window?.to ?? null,
-			...(window === null && time !== "" ? { timeText: time } : {}),
-			method: listed.deliveryMethod ?? null,
+			date: listed.deliveryDate ? finnishDay(listed.deliveryDate) : undefined,
+			from: window?.from ?? clockOf(slot?.startDateTime),
+			to: window?.to ?? clockOf(slot?.endDateTime),
+			timeText: window === null && time !== "" ? time : undefined,
+			method: listed.deliveryMethod ?? undefined,
 		},
-		orderStatus: raw?.orderStatus ?? listed.orderStatus ?? null,
-		deliveryStatus: raw?.deliveryStatus ?? listed.deliveryStatus ?? null,
-		canStillChange,
-		// The shop shows the time only while the order can be changed.
-		changeDeadline:
-			canStillChange === false ? null : finnish(listed.deliverySlotModificationTimestamp),
-		total: (raw ? orderTotal(raw) : null) ?? listed.totalCost ?? null,
+		orderStatus: raw?.orderStatus ?? listed.orderStatus ?? undefined,
+		deliveryStatus: raw?.deliveryStatus ?? listed.deliveryStatus ?? undefined,
+		canStillChange: raw?.isModifiable ?? listed.isModifiable ?? undefined,
+		canStillCancel: raw?.isCancelable ?? listed.isCancelable ?? undefined,
+		changeDeadline: finnish(
+			slot?.modificationTimestamp ?? listed.deliverySlotModificationTimestamp,
+		),
+		slotClosesAt: finnish(slot?.closingTimestamp),
+		total: (raw ? orderTotal(raw) : null) ?? listed.totalCost ?? undefined,
 		...contents,
 	};
 }
@@ -308,7 +329,6 @@ async function readOrder(
 		// The order exists, which matters more than its lines.
 		accountLogger(account).warn({ err }, "An open S-kaupat order's contents could not be read");
 		return toOpenOrder(listed, raw, {
-			contents: null,
 			contentsError: err instanceof Error ? err.message : String(err),
 		});
 	}
@@ -337,3 +357,29 @@ export async function fetchOpenOrders(
 
 export const deliveryKey = ({ delivery }: OpenOrder): string =>
 	`${delivery.date ?? "9999"} ${delivery.from ?? "99"}`;
+
+export const ORDER_AREA_QUERY = `query GetOrderArea($id: ID!) {
+	order(id: $id) { deliverySlot { areaId } }
+}`;
+const OrderAreaSchema = z.object({
+	order: z
+		.object({ deliverySlot: z.object({ areaId: z.string().nullish() }).nullish() })
+		.nullable(),
+});
+
+// The delivery area of the account's newest order, whatever its state. Null
+// without one.
+export async function newestOrderArea(
+	account: string,
+	session: SKaupatSession = sKaupatSession(account),
+): Promise<string | null> {
+	const { userOrders } = await session.query(
+		ORDER_HISTORY_QUERY,
+		ORDER_HISTORY_VARIABLES,
+		HistorySchema,
+	);
+	const [newest] = userOrders.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+	if (!newest) return null;
+	const { order } = await session.query(ORDER_AREA_QUERY, { id: newest.id }, OrderAreaSchema);
+	return order?.deliverySlot?.areaId ?? null;
+}

@@ -149,6 +149,26 @@ describe("S-kaupat session tokens", () => {
 		expect(state.flows).toBe(1);
 	});
 
+	test("one refused field inside an answer starts no login", async () => {
+		const flows: string[] = [];
+		const session = createSKaupatSession({
+			account: MAIN_ACCOUNT,
+			tokens: { load: () => ({ accessToken: "a", refreshToken: null }), save: () => {} },
+			now: () => 0,
+			async runFlow() {
+				flows.push("flow");
+				return { kind: "failed", reason: "timeout", detail: "x" };
+			},
+			fetch: async () =>
+				Response.json({
+					data: { value: "ok", slot: null },
+					errors: [{ extensions: { code: "UNAUTHENTICATED" } }],
+				}),
+		});
+		expect(await session.query(DOCUMENT, {}, Schema)).toEqual({ value: "ok" });
+		expect(flows).toEqual([]);
+	});
+
 	test("an answer in an unknown form names the field, not its value", async () => {
 		const { state, session } = world({ accessToken: "a", refreshToken: null });
 		state.valid.add("a");
