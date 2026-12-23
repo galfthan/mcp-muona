@@ -28,6 +28,7 @@ import { registerAutoSyncTools } from "./tools/auto-sync.ts";
 import { registerCouponsTools } from "./tools/coupons.ts";
 import { registerDeliverySlotsTool } from "./tools/delivery-slots.ts";
 import { registerHistoryTools } from "./tools/history.ts";
+import { registerLidlTools } from "./tools/lidl.ts";
 import { registerLoginTools } from "./tools/login.ts";
 import { registerOpenOrdersTool } from "./tools/open-orders.ts";
 import { registerPurchasedItemsTool } from "./tools/purchased-items.ts";
@@ -42,7 +43,7 @@ const logoDataUri = `data:image/png;base64,${Buffer.from(await Bun.file(logoPath
 // Clients list the tools flat, so this is where the groups and the multi-tool
 // workflows are spelled out; the shopping-list chain in particular is easy to
 // miss from the individual descriptions.
-const INSTRUCTIONS = `Muona: Finnish grocery tools in three groups.
+const INSTRUCTIONS = `Muona: Finnish grocery tools in four groups.
 
 1. S-ostoslista — S-ryhmä's shopping list app (the user's own lists). Tools: get_shopping_lists, get_shopping_list, search_shopping_list_products, add_shopping_list_items, update_shopping_list_items, remove_shopping_list_items, create_shopping_list, delete_shopping_list, share_shopping_list, claim_shared_shopping_list, get_past_products, s_ostoslista_status.
    Adding a product: get_shopping_lists (list id + store.id) → search_shopping_list_products(storeId, query) → pick the result matching size and variant → add_shopping_list_items(listId, [{ ean, name, quantity }]) with that result's ean and name → read added / alreadyOnList / similarOnList in the result.
@@ -52,14 +53,16 @@ const INSTRUCTIONS = `Muona: Finnish grocery tools in three groups.
 2. Web store catalogs — get_stores, search_products: K-Ruoka, S-Kaupat and Alko product search. Not for shopping lists; use search_shopping_list_products there.
 
 3. S-Etukortti — receipts, purchase history, bonus, coupons and discounts (get_receipts, sync_receipts, search_purchases, get_purchased_items, purchase_history_stats, get_bonus_*, get_coupons, ...). To analyse many purchases (what is bought weekly, totals per product), call get_purchased_items once for the period instead of get_receipt for each. Needs a login the human finishes (email code or bank ID) via the s_etukortti_login_* tools; never try to get past those steps yourself.
-   Online orders from s-kaupat.fi that are still to be delivered: get_open_orders (same login). They are not in the receipts or the purchase history until delivered; never add them to those sums. Free delivery and pickup times there: get_delivery_slots (postal code or store; no login). Orders and times are only read: nothing is ordered, reserved, changed or cancelled.`;
+   Online orders from s-kaupat.fi that are still to be delivered: get_open_orders (same login). They are not in the receipts or the purchase history until delivered; never add them to those sums. Free delivery and pickup times there: get_delivery_slots (postal code or store; no login). Orders and times are only read: nothing is ordered, reserved, changed or cancelled.
+
+4. Lidl — receipts and Lidl Plus coupons, when the user has given Muona a Lidl login (lidl_session_status). The receipt and purchase history tools above cover S-ryhmä and Lidl together: \`chain\` says which shop (s-ryhma or lidl) and picks one. Without a Lidl login they give S-ryhmä only. Coupons: get_lidl_coupons, and set_lidl_coupon to activate or deactivate one when the user asks. An error with lidl_login in it means the human must log in to www.lidl.fi again.`;
 
 function accountsInstructions(): string {
 	if (!hasSeveralAccounts()) return "";
 	const names = configuredAccounts().map(({ name }) => name);
 	return `
 
-Accounts: ${names.join(", ")}. The receipt, history, open order, sync and login tools cover all of them, mark each purchase with its \`account\` and take an \`account\` parameter to pick one; each person logs in with their own S-tunnus. Shopping lists, bonus, coupons and discounts are ${names[0]}'s only.`;
+Accounts: ${names.join(", ")}. The receipt, history, open order, sync and login tools cover all of them, mark each purchase with its \`account\` and take an \`account\` parameter to pick one; each person logs in with their own S-tunnus. A Lidl login belongs to one account too: name it for anyone's Lidl coupons but the main account's. Shopping lists, bonus, S-ryhmä coupons and discounts are ${names[0]}'s only.`;
 }
 
 function createServer(): McpServer {
@@ -80,6 +83,7 @@ function createServer(): McpServer {
 	registerOpenOrdersTool(server);
 	registerDeliverySlotsTool(server);
 	registerCouponsTools(server);
+	registerLidlTools(server);
 	registerAutoSyncTools(server);
 	registerShoppingListTools(onMainAccount(server));
 	return server;
