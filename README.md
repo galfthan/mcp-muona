@@ -10,6 +10,9 @@ What it can do:
 - **Your S-Etukortti receipts** ([s-etukortti.fi](https://s-etukortti.fi)): every purchase
   from S-ryhmä stores, plus your bonus, coupons and discounts. Receipts are kept in a local
   purchase history that you can search and dig into.
+- **Your open S-kaupat orders** ([s-kaupat.fi](https://www.s-kaupat.fi)): what you have
+  ordered online that is still to be delivered, and until when you can change it. Also which
+  delivery and pickup times are on offer.
 - **Your S-ostoslista shopping lists**: read and edit the same lists you use in the
   S-ostoslista app on your phone.
 - **Product search** across K-ryhmä's K-Ruoka, S-ryhmä's S-Kaupat and Alko.
@@ -25,6 +28,8 @@ Muona hands the step to you and never tries to get past it on its own.
   and a CSRF token picked up from the page's own traffic.
 - **S-ostoslista**: the SOK shopping-list app's GraphQL API, signed in through the same
   S-tunnus session. Lists move between your phone and Muona via share links.
+- **S-kaupat orders**: the web store's GraphQL API, signed in through the same S-tunnus
+  session and only ever read. Delivery times come from the same API without a login.
 - **K-Ruoka**: a Playwright browser with the stealth plugin (Cloudflare Turnstile bypass).
 - **S-Kaupat**: direct HTTP with persisted GraphQL query hashes (extracted via Playwright).
 - **Alko**: direct HTTP with a NextAuth guest session, no browser needed.
@@ -35,7 +40,7 @@ Muona started as a fork of [mcp-ruoka](https://github.com/p18a/mcp-ruoka) by
 [Panu Linnala (p18a)](https://github.com/p18a). A large part of the code is his: the MCP
 server and its HTTP/stdio transports, OAuth and bearer authentication, the shared
 browser session, and the K-Ruoka, S-Kaupat and Alko product search. Muona adds the
-S-Etukortti, S-ostoslista and purchase-history parts on top. Thank you, Panu!
+S-Etukortti, S-ostoslista, S-kaupat order and purchase-history parts on top. Thank you, Panu!
 
 ## S-Etukortti login (email OTP, human in the loop)
 
@@ -101,6 +106,8 @@ kept out of unencrypted backups (`chmod 700`).
 - **sync_receipts** — Downloads receipts into the local SQLite purchase-history database (`data/receipts.sqlite`, `MUONA_DB_PATH`).
 - **search_purchases** — Searches the local purchase history by item name, date range, store and account (no network).
 - **get_purchased_items** — Everything bought between two dates in one call, from the local purchase history (no network): one row per product (times and weeks bought, quantity, total, first and last date) or every line, for one account or all. Up to 1,000 rows at a time; it always says what is left out.
+- **get_open_orders** — Online orders from s-kaupat.fi that are neither delivered nor cancelled, asked live: store, when ordered and last changed, delivery day and window, status, lines, fees and discounts, total, and whether and until when the order can still be changed or cancelled. See [S-kaupat orders and delivery times](#s-kaupat-orders-and-delivery-times).
+- **get_delivery_slots** — Delivery times on offer at s-kaupat.fi for a postal code, or pickup times of a store: day, window, price, last moment to order and to change. No login needed; reserves nothing.
 - **purchase_history_stats** — Local history coverage: receipt/item counts, date range, totals, also per account.
 - **configure_auto_sync / auto_sync_status** — Turn the background receipt sync on or off, change how often and at which hours it runs, and see when it last ran and when it runs next.
 - **get_coupons** — Your personalised S-Etukortti coupons and offers. Prices are read from the coupon text, and whether you have already used a coupon is a guess based on the local purchase history, so run `sync_receipts` first.
@@ -162,6 +169,43 @@ the receipt total (the `parser_ok` column); grocery, fuel-pump and EV-charging r
 are supported. After improving the parser (`src/receipt-text.ts`), `bun run reparse`
 re-parses every stored receipt without downloading anything again.
 
+## S-kaupat orders and delivery times
+
+Both tools only look. Muona never makes, changes, pays or cancels an order and never
+reserves a delivery time, and it does not ask for your address, contact details, payment card
+or delivery tracking. An answer is reused for a minute, so a dashboard may poll; `fetchedAt`
+says when it was fetched.
+
+**Open orders** (`get_open_orders`):
+
+- **Not purchases yet.** Open orders are not stored and are in no receipt, sum or purchase
+  history. S-Etukortti lists a delivered order as a receipt, and the next sync picks it up
+  from there, so it is counted once.
+- **What counts as open** follows the shop's own order list: everything but cancelled and
+  delivered orders and those whose delivery day is over. Prices and contents can still
+  change; the shop's remarks on that come along as `priceNotes`.
+- **None, or not known?** `accounts` says for each account whether it could be asked
+  (`checked`) and, if not, why. `complete` is false when any is missing.
+
+Muona logs in to S-kaupat by itself with the S-tunnus login you made for S-Etukortti. When
+only you can renew that login, `needsLogin` is true: finish the S-Etukortti login and ask
+again. After a login that failed for another reason Muona waits 20 minutes, and longer each
+time it fails again.
+
+The S-kaupat login is kept in `s-kaupat-tokens.json` in the folder of the purchase database
+(`s-kaupat-tokens-<key>.json` for an extra account). It is as good as a login, so keep it
+private; losing it only costs a new login.
+
+**Delivery times** (`get_delivery_slots`):
+
+- Give a postal code for home delivery (every store that delivers there), a store id from
+  `get_stores` for its pickup points (at most 10), or both. This needs no login. Without
+  either, Muona uses the delivery area of your newest order, which does need the login.
+- The default is a week from today; ask for up to 28 days.
+- The shop mostly lists only times that can still be booked. A missing day is full, too late
+  or without deliveries, and the shop does not say which. Deliveries within the hour and
+  times for contract customers (companies) are left out.
+
 ## Several accounts
 
 Muona can read the purchases of several S-ryhmä accounts, for example of everyone in a
@@ -190,7 +234,7 @@ browser profile (the main one's folder name plus `-<key>`), which is as good as 
 keep it private. Its browser starts when it is first needed and then stays running; an idle
 one measured about 50 MB on top of the main account's.
 
-- **Covering all accounts:** receipts, purchase history, syncing, session status and
+- **Covering all accounts:** receipts, purchase history, open orders, syncing, session status and
   login. Each purchase has its `account`, and an `account` parameter limits a tool to one.
   Syncs go through the accounts one after the other. If one fails or needs a login, the
   others go on, and `failedAccounts` names it.
@@ -368,5 +412,5 @@ runs lint and the type check.
 
 This project is unofficial and not affiliated with S Group (SOK), S-Etukortti, S-Kaupat,
 K Group, K-Ruoka, or Alko. Product search uses publicly available data through their
-websites; the S-Etukortti and S-ostoslista tools access only the logged-in user's own
+websites; the S-Etukortti, S-ostoslista and S-kaupat order tools access only the logged-in user's own
 account. Use responsibly.

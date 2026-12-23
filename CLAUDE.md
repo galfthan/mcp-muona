@@ -5,7 +5,9 @@
 **Muona** — Midnight builds' MCP server, originally forked from
 [p18a/mcp-ruoka](https://github.com/p18a/mcp-ruoka) (much of the base code is
 upstream's; credit it in user-facing docs). It fetches purchase receipts from the S-ryhmä S-Etukortti service
-(s-etukortti.fi) for a logged-in user. Login uses an email one-time code (OTP)
+(s-etukortti.fi) and open orders from s-kaupat.fi for a logged-in user. S-kaupat access is
+read-only: never place, change or cancel an order, reserve a delivery slot, or touch the cart,
+profile or cards. Login uses an email one-time code (OTP)
 entered manually into a persistent Playwright browser profile; scheduled runs
 reuse that session. Single-client personal tool — keep auth, session management,
 and infrastructure simple rather than building for multi-tenant scale.
