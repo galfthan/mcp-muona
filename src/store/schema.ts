@@ -4,15 +4,21 @@
 import type { Database } from "bun:sqlite";
 import * as z from "zod/v4";
 import { MAIN_ACCOUNT } from "../account.ts";
+import { S_GROUP_CHAIN } from "../chain.ts";
 import { logger } from "../logger.ts";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const VersionSchema = z.object({ user_version: z.number() });
 const ColumnsSchema = z.array(z.object({ name: z.string() }));
 
 function schemaVersion(db: Database): number {
 	return VersionSchema.parse(db.query("PRAGMA user_version").get()).user_version;
+}
+
+function hasColumn(db: Database, column: string): boolean {
+	const columns = ColumnsSchema.parse(db.query("PRAGMA table_info(receipts)").all());
+	return columns.some(({ name }) => name === column);
 }
 
 function createVersion1(db: Database): void {
@@ -51,9 +57,15 @@ function createVersion1(db: Database): void {
 // stamps user_version = 1 on every file it opens, so the column can be there
 // already.
 function migrateToVersion2(db: Database): void {
-	const columns = ColumnsSchema.parse(db.query("PRAGMA table_info(receipts)").all());
-	if (columns.some(({ name }) => name === "account")) return;
+	if (hasColumn(db, "account")) return;
 	db.exec(`ALTER TABLE receipts ADD COLUMN account TEXT NOT NULL DEFAULT '${MAIN_ACCOUNT}';`);
+}
+
+// Version 3: which chain's shop each receipt is from. Before it there was only
+// the S-group.
+function migrateToVersion3(db: Database): void {
+	if (hasColumn(db, "chain")) return;
+	db.exec(`ALTER TABLE receipts ADD COLUMN chain TEXT NOT NULL DEFAULT '${S_GROUP_CHAIN}';`);
 }
 
 // All or nothing: a failure leaves the file as it was, at its old version.
@@ -71,6 +83,7 @@ export function migrate(db: Database): void {
 		}
 		createVersion1(db);
 		migrateToVersion2(db);
+		migrateToVersion3(db);
 		db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 		logger.info({ from, to: SCHEMA_VERSION }, "Purchase database schema migrated");
 	});

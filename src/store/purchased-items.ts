@@ -2,6 +2,7 @@
 // database only.
 
 import * as z from "zod/v4";
+import { RECEIPT_CHAINS, type ReceiptChain } from "../chain.ts";
 import { finnishDay, shiftDate } from "../date-range.ts";
 import { getDb } from "./receipts-db.ts";
 
@@ -10,11 +11,13 @@ export type PeriodQuery = {
 	startDate: string;
 	endDate: string;
 	account?: string;
+	chain?: ReceiptChain;
 };
 
 export type PurchasedLine = {
 	date: string;
 	receiptId: string;
+	chain: ReceiptChain;
 	account: string;
 	store: string;
 	// product, deposit, delivery, packaging, fee or discount.
@@ -40,6 +43,7 @@ export type PurchasesInPeriod = {
 
 export type ProductTotal = {
 	name: string;
+	chain: ReceiptChain;
 	times: number;
 	weeks: number;
 	quantities: Record<string, number>;
@@ -51,6 +55,7 @@ export type ProductTotal = {
 const PurchaseRowSchema = z.object({
 	receipt_id: z.string(),
 	account: z.string(),
+	chain: z.enum(RECEIPT_CHAINS),
 	place_of_business_name: z.string(),
 	transaction_start: z.string(),
 	total_amount: z.number(),
@@ -131,6 +136,7 @@ function toLine(row: LineRow, purchase: PurchaseRow): PurchasedLine {
 	return {
 		date: finnishDay(purchase.transaction_start),
 		receiptId: purchase.receipt_id,
+		chain: purchase.chain,
 		account: purchase.account,
 		store: purchase.place_of_business_name,
 		kind,
@@ -160,11 +166,12 @@ export function readPurchases(query: PeriodQuery): PurchasesInPeriod {
 	// A day wider at both ends than asked, then cut by the Finnish day: a stored
 	// timestamp may carry another offset.
 	const where = `r.transaction_start >= ?1 AND r.transaction_start < ?2
-		AND (?3 IS NULL OR r.account = ?3)`;
+		AND (?3 IS NULL OR r.account = ?3) AND (?4 IS NULL OR r.chain = ?4)`;
 	const params = [
 		shiftDate(query.startDate, -1),
 		shiftDate(query.endDate, 2),
 		query.account ?? null,
+		query.chain ?? null,
 	];
 	const purchases = getDb()
 		.query(
@@ -211,21 +218,23 @@ export function weekOf(date: string): string {
 	return shiftDate(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
 }
 
-// Receipts carry no product ids, so only an equal name is one product.
+// The stored lines carry no product ids, so only an equal name in the same chain
+// is one product.
 export function totalsPerProduct(lines: PurchasedLine[]): ProductTotal[] {
 	const groups = new Map<string, PurchasedLine[]>();
 	for (const line of lines) {
 		if (line.kind !== "product") continue;
-		const group = groups.get(line.name);
+		const key = `${line.chain} ${line.name}`;
+		const group = groups.get(key);
 		if (group) group.push(line);
-		else groups.set(line.name, [line]);
+		else groups.set(key, [line]);
 	}
-	return [...groups]
-		.map(([name, group]) => productTotal(name, group))
+	return [...groups.values()]
+		.flatMap((group) => (group[0] ? [productTotal(group[0], group)] : []))
 		.sort((a, b) => b.times - a.times || b.total - a.total || (a.name < b.name ? -1 : 1));
 }
 
-function productTotal(name: string, group: PurchasedLine[]): ProductTotal {
+function productTotal({ name, chain }: PurchasedLine, group: PurchasedLine[]): ProductTotal {
 	const bought = group.filter(({ total }) => total >= 0);
 	// A return lowers the sums but is no time the product was bought; one bought
 	// before the period leaves only itself to date the row by.
@@ -237,6 +246,7 @@ function productTotal(name: string, group: PurchasedLine[]): ProductTotal {
 	}
 	return {
 		name,
+		chain,
 		times: new Set(bought.map(({ receiptId }) => receiptId)).size,
 		weeks: new Set(bought.map(({ date }) => weekOf(date))).size,
 		quantities,

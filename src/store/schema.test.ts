@@ -80,6 +80,12 @@ const version = (db: Database) =>
 const schemaOf = (db: Database) =>
 	db.query("SELECT name, sql FROM sqlite_master ORDER BY name").all();
 
+// What version 2 added to it.
+const VERSION_2 = `${VERSION_1}
+	ALTER TABLE receipts ADD COLUMN account TEXT NOT NULL DEFAULT 'main';
+	PRAGMA user_version = 2;
+`;
+
 describe("migrate", () => {
 	test("keeps a version 1 database's receipts, as the main account's", () => {
 		withFile((db) => db.exec(VERSION_1 + ROWS));
@@ -87,6 +93,7 @@ describe("migrate", () => {
 
 		expect(getReceipt("111111_1")).toEqual({
 			receiptId: "111111_1",
+			chain: "s-ryhma",
 			account: "main",
 			placeOfBusinessCode: "1",
 			placeOfBusinessName: "Prisma Testilä",
@@ -122,15 +129,31 @@ describe("migrate", () => {
 		});
 	});
 
+	test("keeps a version 2 database's receipts and accounts, as the S-group's", () => {
+		withFile((db) =>
+			db.exec(`${VERSION_2}
+				INSERT INTO receipts (receipt_id, place_of_business_code, place_of_business_name, transaction_start, total_amount, account)
+				VALUES ('111111_1', '1', 'Prisma Testilä', '2026-07-20T10:00:00+03:00', 3.5, 'main'),
+					('222222_1', '1', 'Prisma Testilä', '2026-07-21T10:00:00+03:00', 7, 'second');`),
+		);
+		expect(getReceipt("111111_1")).toMatchObject({ account: "main", chain: "s-ryhma" });
+		expect(getReceipt("222222_1")).toMatchObject({ account: "second", chain: "s-ryhma" });
+		expect(getStats(undefined, "s-ryhma")).toMatchObject({ receiptCount: 2, totalAmountSum: 10.5 });
+		expect(getStats(undefined, "lidl")).toMatchObject({ receiptCount: 0 });
+		withFile((db) => expect(version(db)).toBe(SCHEMA_VERSION));
+	});
+
 	test("a new file and a migrated one end up with the same tables", () => {
 		const fresh = new Database(":memory:");
 		migrate(fresh);
-		const old = new Database(":memory:");
-		old.exec(VERSION_1);
-		migrate(old);
 		const names = (db: Database) =>
 			["receipts", "receipt_items"].map((t) => db.query(`PRAGMA table_info(${t})`).all());
-		expect(names(old)).toEqual(names(fresh));
+		for (const version of [VERSION_1, VERSION_2]) {
+			const old = new Database(":memory:");
+			old.exec(version);
+			migrate(old);
+			expect(names(old)).toEqual(names(fresh));
+		}
 	});
 
 	test("running it again changes nothing", () => {

@@ -2,7 +2,13 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { configuredAccounts, hasSeveralAccounts, selectAccounts } from "../accounts.ts";
 import { defaultSyncRange, helsinkiTodayDate } from "../date-range.ts";
-import { getStats, listStoredAccounts, resolveDbPath, searchItems } from "../store/receipts-db.ts";
+import {
+	getStats,
+	listStoredAccounts,
+	listStoredChains,
+	resolveDbPath,
+	searchItems,
+} from "../store/receipts-db.ts";
 import { type AccountSyncResult, failuresOf, syncAccounts } from "../store/sync-accounts.ts";
 import { resolveManualSyncRange } from "../store/sync-coverage.ts";
 import {
@@ -13,6 +19,7 @@ import {
 	severalAccountsNote,
 } from "./accounts.ts";
 import { LOCAL_READ, WRITE } from "./annotations.ts";
+import { chainInput, ONLY_THIS_CHAIN } from "./chains.ts";
 import { ok, run } from "./tool-result.ts";
 
 const DATE = z
@@ -76,7 +83,8 @@ export function registerHistoryTools(server: McpServer): void {
 				"Search the local purchase-history database (no network access) for previously " +
 				"purchased items by name, date range, and/or store. For everything bought in a period or " +
 				"totals per product, use get_purchased_items. Use sync_receipts first if the database " +
-				"is empty or stale (see purchase_history_stats)." +
+				"is empty or stale (see purchase_history_stats). Covers S-ryhmä and Lidl; `chain` says " +
+				"which each item is from." +
 				severalAccountsNote(),
 			inputSchema: z.object({
 				query: z.string().optional().describe("Case-insensitive substring match against item name"),
@@ -87,6 +95,7 @@ export function registerHistoryTools(server: McpServer): void {
 					.optional()
 					.describe("Case-insensitive substring match against store name"),
 				...accountInput(ONLY_THIS_ACCOUNT),
+				...chainInput(ONLY_THIS_CHAIN),
 				limit: z
 					.number()
 					.int()
@@ -97,10 +106,18 @@ export function registerHistoryTools(server: McpServer): void {
 					.describe("Maximum number of items to return (default 50, max 200)"),
 			}),
 		},
-		async ({ query, startDate, endDate, store, account: label, limit }) =>
+		async ({ query, startDate, endDate, store, account: label, chain, limit }) =>
 			run("Error searching purchase history", async () => {
 				const account = findStoredAccount(label);
-				const items = searchItems({ nameLike: query, startDate, endDate, store, account, limit });
+				const items = searchItems({
+					nameLike: query,
+					startDate,
+					endDate,
+					store,
+					account,
+					chain,
+					limit,
+				});
 				return ok({
 					count: items.length,
 					items: items.map(({ account: key, ...item }) => ({ ...item, ...accountField(key) })),
@@ -117,25 +134,34 @@ export function registerHistoryTools(server: McpServer): void {
 				"Summary of the local long-term purchase-history database: receipt and item counts, " +
 				"the covered date range, and how many receipts failed to parse cleanly. This database " +
 				"is built by sync_receipts and searched by search_purchases; call this to check whether " +
-				"it's populated and up to date before relying on it." +
+				"it's populated and up to date before relying on it. Covers S-ryhmä and Lidl; when both " +
+				"have purchases, `byChain` splits the figures." +
 				(hasSeveralAccounts()
 					? " The figures cover all accounts; `byAccount` splits them the same way."
 					: ""),
-			inputSchema: z.object({ ...accountInput(ONLY_THIS_ACCOUNT) }),
+			inputSchema: z.object({
+				...accountInput(ONLY_THIS_ACCOUNT),
+				...chainInput(ONLY_THIS_CHAIN),
+			}),
 		},
-		async ({ account }) =>
+		async ({ account, chain }) =>
 			run("Error reading purchase history stats", async () => {
 				const only = findStoredAccount(account);
+				const chains = chain ? [] : listStoredChains();
 				return ok({
 					...(only ? accountField(only) : {}),
-					...getStats(only),
+					...(chain ? { chain } : {}),
+					...getStats(only, chain),
 					...(hasSeveralAccounts() && !only
 						? {
 								byAccount: accountsWithStats().map((key) => ({
 									...accountField(key),
-									...getStats(key),
+									...getStats(key, chain),
 								})),
 							}
+						: {}),
+					...(chains.length > 1
+						? { byChain: chains.map((name) => ({ chain: name, ...getStats(only, name) })) }
 						: {}),
 					dbPath: resolveDbPath(),
 				});

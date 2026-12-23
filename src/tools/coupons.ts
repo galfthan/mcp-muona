@@ -6,6 +6,7 @@ import {
 	matchCouponPurchases,
 	parseCouponPricing,
 } from "../browser/s-etukortti-edut.ts";
+import { S_GROUP_CHAIN } from "../chain.ts";
 import { searchItems } from "../store/receipts-db.ts";
 import { mainAccountNote } from "./accounts.ts";
 import { READ } from "./annotations.ts";
@@ -45,7 +46,7 @@ export function registerCouponsTools(server: McpServer): void {
 						promo.title,
 						promo.validFrom ?? "",
 						promo.validTo ?? "",
-						(query) => searchItems({ ...query, account: MAIN_ACCOUNT }),
+						(query) => searchItems({ ...query, account: MAIN_ACCOUNT, chain: S_GROUP_CHAIN }),
 					);
 					return {
 						title: promo.title,

@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { hasSeveralAccounts } from "../accounts.ts";
+import { S_GROUP_CHAIN } from "../chain.ts";
 import { helsinkiTodayDate, shiftDate } from "../date-range.ts";
 import {
 	type PurchasedLine,
@@ -10,8 +11,10 @@ import {
 	totalsPerProduct,
 	weekOf,
 } from "../store/purchased-items.ts";
+import { listStoredChains } from "../store/receipts-db.ts";
 import { accountField, accountInput, findStoredAccount, ONLY_THIS_ACCOUNT } from "./accounts.ts";
 import { LOCAL_READ } from "./annotations.ts";
+import { chainInput, ONLY_THIS_CHAIN } from "./chains.ts";
 import { okCompact, run } from "./tool-result.ts";
 
 const DATE = z
@@ -37,15 +40,16 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 			description:
 				"Everything bought between two dates in one call, from the local purchase history (no " +
 				"network or login). Use this, not get_receipt one by one, for what is bought weekly or " +
-				"rarely and for totals per product; search_purchases finds a product by name.\n" +
+				"rarely and for totals per product; search_purchases finds a product by name. Covers " +
+				"S-ryhmä and Lidl; once Lidl purchases are stored, each row's `chain` says which.\n" +
 				"`view: products` (default) has one row per product, most often bought first: `times` = " +
 				"purchases it was in, `weeks` = different weeks (Mon-Sun) it was bought in, to compare " +
 				"with `weeksInPeriod`, `quantities` per unit (KPL = pieces), `total` in euros, first and " +
 				"last date. `view: lines` has every line, oldest first. `rows` are arrays in the order " +
 				"of `columns`. At most `limit` rows come at once: `notShown` says what is left out and " +
 				"`nextOffset` how to go on. The figures before the rows always cover the whole period.\n" +
-				"Products are joined only by the exact same name, since receipts have no product ids: one " +
-				"product can have several rows. Combine them only when sure, and say so.\n" +
+				"Products are joined only by the exact same name in the same chain, since the history has " +
+				"no product ids: one product can have several rows. Combine them only when sure, and say so.\n" +
 				"Bottle deposits, delivery, packaging, fees and separate discounts are not products: " +
 				"`otherLines` sums them, and lines tell them by `kind` (on receipts recognised by " +
 				"wording). A discount printed under a product is already in its total. A returned " +
@@ -66,6 +70,7 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 					.default("products")
 					.describe("One row per product (default), or every line"),
 				...accountInput(ONLY_THIS_ACCOUNT),
+				...chainInput(ONLY_THIS_CHAIN),
 				limit: z
 					.number()
 					.int()
@@ -81,7 +86,7 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 					.describe("Rows to skip: `nextOffset` of the call before"),
 			}),
 		},
-		async ({ startDate, endDate: lastDay, view, account, limit, offset }) =>
+		async ({ startDate, endDate: lastDay, view, account, chain, limit, offset }) =>
 			run("Error reading purchased items", async () => {
 				const endDate = lastDay ?? helsinkiTodayDate();
 				if (startDate > endDate) {
@@ -90,13 +95,14 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 					);
 				}
 				const only = findStoredAccount(account);
-				const found = readPurchases({ startDate, endDate, account: only });
+				const found = readPurchases({ startDate, endDate, account: only, chain });
 				const table = view === "lines" ? lineTable(found.lines) : productTable(found.lines);
 				return okCompact({
 					startDate,
 					endDate,
 					weeksInPeriod: weeksBetween(startDate, endDate),
 					...(only ? accountField(only) : {}),
+					...(chain ? { chain } : {}),
 					...describePeriod(found),
 					view,
 					...page(table.rows, limit, offset),
@@ -143,7 +149,11 @@ function otherLines(lines: PurchasedLine[]): Record<string, { lines: number; tot
 	);
 }
 
+// Like the accounts: a history of the S-group alone does not speak of chains.
+const otherChains = (): boolean => listStoredChains().some((chain) => chain !== S_GROUP_CHAIN);
+
 function productTable(lines: PurchasedLine[]) {
+	const chains = otherChains();
 	const rows = totalsPerProduct(lines).map((p) => [
 		p.name,
 		p.times,
@@ -152,12 +162,14 @@ function productTable(lines: PurchasedLine[]) {
 		p.total,
 		p.firstDate,
 		p.lastDate,
+		...(chains ? [p.chain] : []),
 	]);
-	return { columns: PRODUCT_COLUMNS, rows };
+	return { columns: chains ? [...PRODUCT_COLUMNS, "chain"] : PRODUCT_COLUMNS, rows };
 }
 
 function lineTable(lines: PurchasedLine[]) {
 	const several = hasSeveralAccounts();
+	const chains = otherChains();
 	const rows = lines.map((l) => [
 		l.date,
 		l.receiptId,
@@ -168,8 +180,10 @@ function lineTable(lines: PurchasedLine[]) {
 		l.unit,
 		l.total,
 		...(several ? [accountField(l.account).account] : []),
+		...(chains ? [l.chain] : []),
 	]);
-	return { columns: several ? [...LINE_COLUMNS, "account"] : LINE_COLUMNS, rows };
+	const columns = [...LINE_COLUMNS, ...(several ? ["account"] : []), ...(chains ? ["chain"] : [])];
+	return { columns, rows };
 }
 
 function page(rows: unknown[], limit: number, offset: number) {

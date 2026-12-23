@@ -1,4 +1,4 @@
-// Local long-term purchase history. The S-Etukortti API only serves each
+// Local long-term purchase history of every chain. The S-Etukortti API only serves each
 // receipt's raw text on demand and doesn't offer any cross-receipt search, so
 // this mirrors fetched receipts into SQLite: once a receipt's raw text has
 // been parsed and stored here, it's available for offline search without
@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import * as z from "zod/v4";
 import { MAIN_ACCOUNT } from "../account.ts";
 import type { ReceiptSummary } from "../browser/s-etukortti.ts";
+import { RECEIPT_CHAINS, type ReceiptChain, S_GROUP_CHAIN } from "../chain.ts";
 import { logger } from "../logger.ts";
 import type { ParsedReceipt } from "../receipt-text.ts";
 import { migrate } from "./schema.ts";
@@ -31,6 +32,7 @@ export interface StoredReceiptItem {
 
 export interface StoredReceipt {
 	receiptId: string;
+	chain: ReceiptChain;
 	account: string;
 	placeOfBusinessCode: string;
 	placeOfBusinessName: string;
@@ -51,10 +53,12 @@ export interface SearchItemsQuery {
 	store?: string;
 	limit?: number;
 	account?: string;
+	chain?: ReceiptChain;
 }
 
 export interface SearchItemResult {
 	receiptId: string;
+	chain: ReceiptChain;
 	account: string;
 	store: string;
 	transactionStart: string;
@@ -76,6 +80,8 @@ export interface ReceiptStats {
 	parserMismatchCount: number;
 }
 
+const ChainSchema = z.enum(RECEIPT_CHAINS);
+
 const ReceiptRowSchema = z.object({
 	receipt_id: z.string(),
 	place_of_business_code: z.string(),
@@ -88,6 +94,7 @@ const ReceiptRowSchema = z.object({
 	detail_fetched_at: z.string().nullable(),
 	created_at: z.string(),
 	account: z.string(),
+	chain: ChainSchema,
 });
 
 const ItemRowSchema = z.object({
@@ -106,6 +113,7 @@ const SearchRowSchema = ItemRowSchema.extend({
 	place_of_business_name: z.string(),
 	transaction_start: z.string(),
 	account: z.string(),
+	chain: ChainSchema,
 });
 
 const StatsRowSchema = z.object({
@@ -186,11 +194,15 @@ export function closeDb(): void {
 }
 
 // A receipt two accounts can both see stays with the one that stored it first.
-export function upsertReceiptSummary(summary: ReceiptSummary, account = MAIN_ACCOUNT): void {
+export function upsertReceiptSummary(
+	summary: ReceiptSummary,
+	account = MAIN_ACCOUNT,
+	chain: ReceiptChain = S_GROUP_CHAIN,
+): void {
 	getDb()
 		.query(
-			`INSERT INTO receipts (receipt_id, place_of_business_code, place_of_business_name, transaction_start, total_amount, account)
-			 VALUES (?, ?, ?, ?, ?, ?)
+			`INSERT INTO receipts (receipt_id, place_of_business_code, place_of_business_name, transaction_start, total_amount, account, chain)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(receipt_id) DO UPDATE SET
 				place_of_business_code = excluded.place_of_business_code,
 				place_of_business_name = excluded.place_of_business_name,
@@ -204,6 +216,7 @@ export function upsertReceiptSummary(summary: ReceiptSummary, account = MAIN_ACC
 			summary.transactionStart,
 			summary.totalAmount,
 			account,
+			chain,
 		);
 }
 
@@ -268,6 +281,7 @@ export function getReceipt(receiptId: string): StoredReceipt | null {
 
 	return {
 		receiptId: receipt.receipt_id,
+		chain: receipt.chain,
 		account: receipt.account,
 		placeOfBusinessCode: receipt.place_of_business_code,
 		placeOfBusinessName: receipt.place_of_business_name,
@@ -285,17 +299,22 @@ export function getReceipt(receiptId: string): StoredReceipt | null {
 // `firstSeenSince` limits to receipts whose summary was first stored at or
 // after that instant; created_at and toISOString() share one UTC format, so
 // they compare as strings.
-export function listReceiptsMissingDetail(firstSeenSince?: Date, account = MAIN_ACCOUNT): string[] {
+export function listReceiptsMissingDetail(
+	firstSeenSince?: Date,
+	account = MAIN_ACCOUNT,
+	chain: ReceiptChain = S_GROUP_CHAIN,
+): string[] {
 	const rows = getDb()
 		.query(
 			`SELECT receipt_id FROM receipts
-			 WHERE raw_text IS NULL AND account = ? AND created_at >= ?`,
+			 WHERE raw_text IS NULL AND account = ? AND chain = ? AND created_at >= ?`,
 		)
-		.all(account, firstSeenSince?.toISOString() ?? "");
+		.all(account, chain, firstSeenSince?.toISOString() ?? "");
 	return rows.map((row) => ReceiptIdRowSchema.parse(row).receipt_id);
 }
 
-// Re-runs the parser over every receipt that already has raw text and rewrites
+// Re-runs the parser over every S-group receipt that already has raw text (a
+// Lidl one is parsed from its markup, which is not stored) and rewrites
 // its items and parser_ok. Used after parser improvements so stored history
 // benefits without re-fetching from the API. The parser is injected to keep
 // this module free of a dependency on receipt-text.
@@ -305,8 +324,8 @@ export function reparseStored(parse: (rawText: string) => ParsedReceipt): {
 } {
 	const instance = getDb();
 	const rows = instance
-		.query("SELECT receipt_id, raw_text FROM receipts WHERE raw_text IS NOT NULL")
-		.all();
+		.query("SELECT receipt_id, raw_text FROM receipts WHERE raw_text IS NOT NULL AND chain = ?")
+		.all(S_GROUP_CHAIN);
 	const parsed = z.array(z.object({ receipt_id: z.string(), raw_text: z.string() })).parse(rows);
 
 	let parserOk = 0;
@@ -341,6 +360,10 @@ export function searchItems(query: SearchItemsQuery): SearchItemResult[] {
 		conditions.push("r.account = ?");
 		params.push(query.account);
 	}
+	if (query.chain) {
+		conditions.push("r.chain = ?");
+		params.push(query.chain);
+	}
 	if (query.startDate) {
 		conditions.push("r.transaction_start >= ?");
 		params.push(query.startDate);
@@ -359,7 +382,7 @@ export function searchItems(query: SearchItemsQuery): SearchItemResult[] {
 
 	const rows = getDb()
 		.query(
-			`SELECT ri.*, r.place_of_business_name, r.transaction_start, r.account
+			`SELECT ri.*, r.place_of_business_name, r.transaction_start, r.account, r.chain
 			 FROM receipt_items ri
 			 JOIN receipts r ON r.receipt_id = ri.receipt_id
 			 ${where}
@@ -373,6 +396,7 @@ export function searchItems(query: SearchItemsQuery): SearchItemResult[] {
 		return {
 			...toStoredItem(parsed),
 			receiptId: parsed.receipt_id,
+			chain: parsed.chain,
 			account: parsed.account,
 			store: parsed.place_of_business_name,
 			transactionStart: parsed.transaction_start,
@@ -392,9 +416,9 @@ function nextDay(date: string): string {
 	return `${y}-${m}-${d}`;
 }
 
-export function getStats(account?: string): ReceiptStats {
+export function getStats(account?: string, chain?: ReceiptChain): ReceiptStats {
 	const instance = getDb();
-	const where = "WHERE ?1 IS NULL OR r.account = ?1";
+	const where = "WHERE (?1 IS NULL OR r.account = ?1) AND (?2 IS NULL OR r.chain = ?2)";
 	const statsRow = instance
 		.query(
 			`SELECT
@@ -405,7 +429,7 @@ export function getStats(account?: string): ReceiptStats {
 				SUM(CASE WHEN parser_ok = 0 THEN 1 ELSE 0 END) AS parser_mismatch_count
 			 FROM receipts r ${where}`,
 		)
-		.get(account ?? null);
+		.get(account ?? null, chain ?? null);
 	const stats = StatsRowSchema.parse(statsRow);
 
 	const itemCountRow = instance
@@ -413,7 +437,7 @@ export function getStats(account?: string): ReceiptStats {
 			`SELECT COUNT(*) AS item_count FROM receipt_items ri
 			 JOIN receipts r ON r.receipt_id = ri.receipt_id ${where}`,
 		)
-		.get(account ?? null);
+		.get(account ?? null, chain ?? null);
 	const itemCount = ItemCountRowSchema.parse(itemCountRow).item_count;
 
 	return {
@@ -432,6 +456,15 @@ export function listStoredAccounts(): string[] {
 		.query("SELECT DISTINCT account FROM receipts ORDER BY account")
 		.all()
 		.map((row) => z.object({ account: z.string() }).parse(row).account);
+}
+
+// The chains with purchases stored, the S-group first.
+export function listStoredChains(): ReceiptChain[] {
+	const stored = getDb()
+		.query("SELECT DISTINCT chain FROM receipts")
+		.all()
+		.map((row) => z.object({ chain: ChainSchema }).parse(row).chain);
+	return RECEIPT_CHAINS.filter((chain) => stored.includes(chain));
 }
 
 // The account each of these receipts is stored under; unknown ids are left out.
@@ -453,21 +486,22 @@ const ReceiptListRowSchema = ReceiptRowSchema.pick({
 	total_amount: true,
 });
 
-// One account's stored receipts, for an account that can no longer
+// One account's stored receipts of one chain, for an account that can no longer
 // be asked. Both dates inclusive, YYYY-MM-DD.
 export function listStoredReceipts(
 	startDate: string,
 	endDate: string,
 	account: string,
+	chain: ReceiptChain = S_GROUP_CHAIN,
 ): ReceiptSummary[] {
 	return getDb()
 		.query(
 			`SELECT * FROM receipts
-			 WHERE account = ?
+			 WHERE account = ? AND chain = ?
 				AND substr(transaction_start, 1, 10) BETWEEN ? AND ?
 			 ORDER BY transaction_start DESC`,
 		)
-		.all(account, startDate, endDate)
+		.all(account, chain, startDate, endDate)
 		.map((raw) => {
 			const row = ReceiptListRowSchema.parse(raw);
 			return {

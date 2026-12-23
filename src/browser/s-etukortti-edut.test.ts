@@ -34,6 +34,7 @@ describe("parseCouponPricing", () => {
 describe("matchCouponPurchases", () => {
 	function fakeItem(overrides: Partial<SearchItemResult>): SearchItemResult {
 		return {
+			chain: "s-ryhma",
 			receiptId: "1",
 			account: "main",
 			store: "S-market Testilä",
