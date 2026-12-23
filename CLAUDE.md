@@ -7,7 +7,9 @@
 upstream's; credit it in user-facing docs). It fetches purchase receipts from the S-ryhmä S-Etukortti service
 (s-etukortti.fi) and open orders from s-kaupat.fi for a logged-in user. S-kaupat access is
 read-only: never place, change or cancel an order, reserve a delivery slot, or touch the cart,
-profile or cards. Login uses an email one-time code (OTP)
+profile or cards. Lidl (`src/lidl/`) is optional: receipts and coupons from www.lidl.fi's
+undocumented API, with the cookies of a login the human made; the only write is activating or
+deactivating a coupon. Login uses an email one-time code (OTP)
 entered manually into a persistent Playwright browser profile; scheduled runs
 reuse that session. Single-client personal tool — keep auth, session management,
 and infrastructure simple rather than building for multi-tenant scale.
@@ -85,7 +87,7 @@ restart, including a crash restart (`Restart=on-failure`), so:
 - Use pino for logging (`src/logger.ts`), never `console.log/warn/error` — logs must go to stderr to avoid interfering with stdio MCP transport (Biome `noConsole` enforces this in `src/`)
 - Comments should explain *why*, not *what* — no section dividers (`scripts/check-dividers.ts` in `bun run lint` enforces this), no restating what the code does
 - Browser context is reused across calls — don't create new contexts per request
-- Keep chain-specific browser/API logic (`src/browser/`) isolated from MCP tool definitions (`src/tools/`)
+- Keep chain-specific browser/API logic (`src/browser/`, `src/lidl/`) isolated from MCP tool definitions (`src/tools/`)
 
 ## Working rules
 

@@ -15,9 +15,11 @@ What it can do:
   delivery and pickup times are on offer.
 - **Your S-ostoslista shopping lists**: read and edit the same lists you use in the
   S-ostoslista app on your phone.
+- **Your Lidl receipts and Lidl Plus coupons** ([lidl.fi](https://www.lidl.fi)), if you give
+  Muona a Lidl login: the receipts go into the same purchase history. See [Lidl](#lidl).
 - **Product search** across K-ryhmä's K-Ruoka, S-ryhmä's S-Kaupat and Alko.
 
-Muona is a personal tool for one person. It only ever reads your own data, and you stay
+Muona is a personal tool for one person. It only ever touches your own data, and you stay
 in charge of every login step: when S-Etukortti asks for a one-time code or bank ID,
 Muona hands the step to you and never tries to get past it on its own.
 
@@ -30,6 +32,8 @@ Muona hands the step to you and never tries to get past it on its own.
   S-tunnus session. Lists move between your phone and Muona via share links.
 - **S-kaupat orders**: the web store's GraphQL API, signed in through the same S-tunnus
   session and only ever read. Delivery times come from the same API without a login.
+- **Lidl**: direct HTTPS with the cookies of a login you made in a browser. No browser of its
+  own, and Muona says who it is (`mcp-muona (personal use)`).
 - **K-Ruoka**: a Playwright browser with the stealth plugin (Cloudflare Turnstile bypass).
 - **S-Kaupat**: direct HTTP with persisted GraphQL query hashes (extracted via Playwright).
 - **Alko**: direct HTTP with a NextAuth guest session, no browser needed.
@@ -90,8 +94,8 @@ kept out of unencrypted backups (`chmod 700`).
 
 - **search_products** — Search products by query. Supports all three chains. `storeId` required for K-Ruoka/S-Kaupat, optional for Alko (national catalog).
 - **get_stores** — List stores, optionally filtered by city and/or chain.
-- **get_receipts** — List S-Etukortti receipts (id, store, time, total) for a date range; defaults to the current month.
-- **get_receipt** — One receipt with the raw printed text plus parsed line items (name, price, weight/quantity, unit price, campaign discounts).
+- **get_receipts** — List S-Etukortti and Lidl receipts (id, chain, store, time, total) for a date range; defaults to the current month. If one chain cannot be read, `problems` says which and why.
+- **get_receipt** — One receipt of either chain with the raw printed text plus parsed line items (name, price, weight/quantity, unit price, campaign discounts).
 - **get_bonus_status** — Quick look at this month's bonus: percentage, purchases so far, and how much more is needed for the next bonus level.
 - **get_bonus_summary** — Monthly bonus percentage, benefit amounts, purchase totals and the co-op's bonus level table.
 - **get_benefit_totals** — Accumulated benefits (bonus, fuel discount, surplus) over a month range.
@@ -103,14 +107,17 @@ kept out of unencrypted backups (`chmod 700`).
 - **s_ostoslista_status / get_shopping_lists / get_shopping_list / get_past_products / search_shopping_list_products** — S-ostoslista (SOK shopping-list app) via its GraphQL API. Logs in by itself through the S-Etukortti S-tunnus session while it is alive (once per call, 20 min cooldown after a failed flow); otherwise the human finishes the S-Etukortti login.
 - **create_shopping_list / add_shopping_list_items / update_shopping_list_items / remove_shopping_list_items / delete_shopping_list** — edit S-ostoslista lists. Items are free text or store products by EAN plus product name (matched in a store search for the name, since the API's EAN lookup is not open to this client; an EAN not found aborts the write). To add a product, search it with search_shopping_list_products and pass the result's ean and name. An item already open on the list (same EAN or same text) is not added twice but reported back, as are near matches. Never places orders; Scan & Go, shelf-label blinking and recommendation feedback are left out on purpose.
 - **share_shopping_list / claim_shared_shopping_list** — move lists between the phone and Muona with share links (`https://s-ostoslista.fi/liity/<id>`); see [S-ostoslista lists and sharing](#s-ostoslista-lists-and-sharing).
-- **sync_receipts** — Downloads receipts into the local SQLite purchase-history database (`data/receipts.sqlite`, `MUONA_DB_PATH`).
-- **search_purchases** — Searches the local purchase history by item name, date range, store and account (no network).
+- **sync_receipts** — Downloads S-Etukortti and Lidl receipts into the local SQLite purchase-history database (`data/receipts.sqlite`, `MUONA_DB_PATH`).
+- **search_purchases** — Searches the local purchase history by item name, date range, store, chain and account (no network).
 - **get_purchased_items** — Everything bought between two dates in one call, from the local purchase history (no network): one row per product (times and weeks bought, quantity, total, first and last date) or every line, for one account or all. Up to 1,000 rows at a time; it always says what is left out.
 - **get_open_orders** — Online orders from s-kaupat.fi that are neither delivered nor cancelled, asked live: store, when ordered and last changed, delivery day and window, status, lines, fees and discounts, total, and whether and until when the order can still be changed or cancelled. See [S-kaupat orders and delivery times](#s-kaupat-orders-and-delivery-times).
 - **get_delivery_slots** — Delivery times on offer at s-kaupat.fi for a postal code, or pickup times of a store: day, window, price, last moment to order and to change. No login needed; reserves nothing.
-- **purchase_history_stats** — Local history coverage: receipt/item counts, date range, totals, also per account.
+- **purchase_history_stats** — Local history coverage: receipt/item counts, date range, totals, also per account and chain.
 - **configure_auto_sync / auto_sync_status** — Turn the background receipt sync on or off, change how often and at which hours it runs, and see when it last ran and when it runs next.
 - **get_coupons** — Your personalised S-Etukortti coupons and offers. Prices are read from the coupon text, and whether you have already used a coupon is a guess based on the local purchase history, so run `sync_receipts` first.
+- **get_lidl_coupons** — Your Lidl Plus coupons: offer, prices, validity and whether each is activated.
+- **set_lidl_coupon** — Activates or deactivates one Lidl Plus coupon, when you ask for it.
+- **lidl_session_status** — Whether the Lidl login works, and when Lidl's receipts were last synced.
 
 ## Local purchase history
 
@@ -169,6 +176,43 @@ the receipt total (the `parser_ok` column); grocery, fuel-pump and EV-charging r
 are supported. When an update improves the parser, the server parses every
 stored receipt again once at its next start, without downloading anything. While working on
 the parser (`src/receipt-text.ts`), `bun run reparse` does the same at once.
+
+## Lidl
+
+Lidl is optional. Without a login nothing about it is asked, and the tools give S-ryhmä's
+receipts only.
+
+**Logging in.** Muona has no login page for Lidl and never sees your password. You log in to
+www.lidl.fi in a browser, and whatever runs that browser hands its cookies over:
+
+```ts
+import { adoptLidlSession } from "./src/lidl/session.ts";
+
+// Those of www.lidl.fi and accounts.lidl.com, as Playwright gives them; others are left out.
+await adoptLidlSession("main", cookies);
+```
+
+It tries the login first and throws, with the reason, if it does not work; an earlier login
+then stays. The login is kept in `lidl-session.json` in the folder of the purchase database
+(`lidl-session-<key>.json` for an extra account). The file is as good as a login, so keep it
+private.
+
+**The login can run out.** Muona renews it by itself while Lidl allows that. How long that is,
+is not known. After that every Lidl tool says `lidl_login` in its error, S-ryhmä's receipts keep
+coming, and you have to log in again.
+
+**Receipts** go into the same history as S-ryhmä's: `chain` is `lidl` or `s-ryhma`, and a Lidl
+receipt's id begins with `lidl-`. The first syncs work through your older receipts some dozens
+at a time, newest first, so a long history takes a few runs. A line's total is after its
+discounts. A receipt whose lines do not add up to its total is stored and marked (`parser_ok`
+0), and its total is right all the same.
+
+**Coupons.** Activating is the only thing Muona changes at Lidl. That part follows descriptions
+of Lidl's British site and has not been tried against the Finnish one.
+
+Lidl has no public API for this. Muona uses the one behind www.lidl.fi, which is undocumented
+and can change or close any day. It asks one thing at a time, and when Lidl refuses (HTTP 403 or
+429) it stops for at least 15 minutes.
 
 ## S-kaupat orders and delivery times
 
@@ -236,10 +280,11 @@ keep it private. Its browser starts when it is first needed and then stays runni
 one measured about 50 MB on top of the main account's.
 
 - **Covering all accounts:** receipts, purchase history, open orders, syncing, session status and
-  login. Each purchase has its `account`, and an `account` parameter limits a tool to one.
+  login. A Lidl login belongs to one account too, and an account can do without. Each purchase has its `account`, and an `account` parameter limits a tool to one.
   Syncs go through the accounts one after the other. If one fails or needs a login, the
   others go on, and `failedAccounts` names it.
-- **Main account only:** shopping lists, past products, coupons, bonus and discounts.
+- **Main account only:** shopping lists, past products, S-ryhmä coupons, bonus and discounts.
+  Lidl coupons are the main account's unless you name another.
 
 A receipt that two accounts can see is stored and counted once, for the account that was
 synced first. An account you take off the list is no longer synced, but its purchases stay
@@ -412,6 +457,6 @@ runs lint and the type check.
 ## Disclaimer
 
 This project is unofficial and not affiliated with S Group (SOK), S-Etukortti, S-Kaupat,
-K Group, K-Ruoka, or Alko. Product search uses publicly available data through their
-websites; the S-Etukortti, S-ostoslista and S-kaupat order tools access only the logged-in user's own
-account. Use responsibly.
+K Group, K-Ruoka, Lidl, or Alko. Product search uses publicly available data through their
+websites; the S-Etukortti, S-ostoslista, S-kaupat order and Lidl tools access only the logged-in
+user's own account. Use responsibly.

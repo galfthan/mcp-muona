@@ -1,12 +1,17 @@
 # Glossary
 
-Domain terms for S-group accounts, authentication and online orders. Code, logs and docs use these names.
+Domain terms for accounts, authentication, chains and online orders. Code, logs and docs use these names.
 
 **Account** — one person's S-tunnus as Muona knows it: a permanent key and a
 display name from accounts.json. Everything below exists once per account and is
 never shared. The **main account** (key `main`) is the one Muona has without any
 configuration; the others are **extra accounts**.
 _Avoid_: "user", "profile" (that is the browser's folder).
+
+**Chain** — whose shop a purchase is from: `s-ryhma` or `lidl`. Every stored
+receipt has one. Not the web stores of the product search, which are
+`k-ruoka`, `s-kaupat` and `alko`.
+_Avoid_: "store" for it; that is one shop.
 
 **Stored under** — the account a purchase belongs to in the database: the first
 one whose sync listed it. It never changes afterwards.
@@ -71,6 +76,14 @@ navigations, which never run while a human login holds it.
 
 **Profile lock** — the cross-process lock on a browser profile directory, so
 the server and `bun run login` never open the same profile at once.
+
+**Lidl login** — the cookies of a login a human made at www.lidl.fi, handed over
+to Muona (`adoptLidlSession`). One per account and optional. It holds the shop's
+own token, which lasts half an hour, and the login at accounts.lidl.com behind it.
+
+**Lidl renewal** — getting a new token by walking the site's login redirects.
+Works without a human while the login at accounts.lidl.com is alive; once Lidl
+shows its login page instead, the Lidl login has run out.
 
 **Open order** — an online order at s-kaupat.fi that is neither delivered nor
 cancelled. Read live and never stored; it becomes a purchase only as the

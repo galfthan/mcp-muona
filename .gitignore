@@ -58,6 +58,7 @@ data-capture/
 
 # local purchase-history SQLite database and S-ostoslista tokens
 data/
+lidl-session*.json
 *.sqlite
 *.sqlite-*
 *.db
