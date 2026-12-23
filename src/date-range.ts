@@ -95,3 +95,12 @@ export function inFinnishTime(timestamp: string): string {
 	const time = `${get("hour")}:${get("minute")}:${get("second")}`;
 	return `${helsinkiDateOf(instant)}T${time}${get("timeZoneName").replace("GMT", "")}`;
 }
+
+// A wall-clock time in Finland, given with a wrong offset or none, with its
+// right one. Within the hour that autumn repeats it takes the first.
+export function wallClockInFinland(timestamp: string): string {
+	const wall = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.exec(timestamp)?.[0];
+	if (wall === undefined) return timestamp;
+	const summer = `${wall}+03:00`;
+	return inFinnishTime(summer) === summer ? summer : `${wall}+02:00`;
+}

@@ -313,6 +313,16 @@ export function listReceiptsMissingDetail(
 	return rows.map((row) => ReceiptIdRowSchema.parse(row).receipt_id);
 }
 
+// Those of the given receipts whose detail is still to be fetched: the ones not
+// stored at all, and those without it that were first seen since then.
+export function idsMissingDetail(receiptIds: string[], firstSeenSince: Date): Set<string> {
+	const settled = getDb().query(
+		"SELECT 1 FROM receipts WHERE receipt_id = ? AND (raw_text IS NOT NULL OR created_at < ?)",
+	);
+	const since = firstSeenSince.toISOString();
+	return new Set(receiptIds.filter((id) => settled.get(id, since) === null));
+}
+
 // Re-runs the parser over every S-group receipt that already has raw text (a
 // Lidl one is parsed from its markup, which is not stored) and rewrites
 // its items and parser_ok. Used after parser improvements so stored history

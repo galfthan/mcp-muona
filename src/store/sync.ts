@@ -108,7 +108,7 @@ function monthChunks(startDate: string, endDate: string): MonthChunk[] {
 }
 
 const PARSER_MATCH_TOLERANCE = 0.005;
-const DETAIL_RETRY_MS = 14 * 24 * 60 * 60 * 1000;
+export const DETAIL_RETRY_MS = 14 * 24 * 60 * 60 * 1000;
 
 export async function syncReceipts(options: SyncOptions): Promise<SyncSummary> {
 	const {
