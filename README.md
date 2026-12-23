@@ -17,6 +17,8 @@ What it can do:
   S-ostoslista app on your phone.
 - **Your Lidl receipts and Lidl Plus coupons** ([lidl.fi](https://www.lidl.fi)), if you give
   Muona a Lidl login: the receipts go into the same purchase history. See [Lidl](#lidl).
+- **Your K-ryhmä receipts**, one by one: those you share from the K-Ruoka app as PDFs. See
+  [K-ryhmä receipts](#k-ryhmä-receipts).
 - **Product search** across K-ryhmä's K-Ruoka, S-ryhmä's S-Kaupat and Alko.
 
 Muona is a personal tool for one person. It only ever touches your own data, and you stay
@@ -94,8 +96,8 @@ kept out of unencrypted backups (`chmod 700`).
 
 - **search_products** — Search products by query. Supports all three chains. `storeId` required for K-Ruoka/S-Kaupat, optional for Alko (national catalog).
 - **get_stores** — List stores, optionally filtered by city and/or chain.
-- **get_receipts** — List S-Etukortti and Lidl receipts (id, chain, store, time, total) for a date range; defaults to the current month. If one chain cannot be read, `problems` says which and why.
-- **get_receipt** — One receipt of either chain with the raw printed text plus parsed line items (name, price, weight/quantity, unit price, campaign discounts).
+- **get_receipts** — List S-Etukortti, Lidl and K-ryhmä receipts (id, chain, store, time, total) for a date range; defaults to the current month. If some chain cannot be read, `problems` says which and why.
+- **get_receipt** — One receipt of any chain with the raw printed text plus parsed line items (name, price, weight/quantity, unit price, campaign discounts).
 - **get_bonus_status** — Quick look at this month's bonus: percentage, purchases so far, and how much more is needed for the next bonus level.
 - **get_bonus_summary** — Monthly bonus percentage, benefit amounts, purchase totals and the co-op's bonus level table.
 - **get_benefit_totals** — Accumulated benefits (bonus, fuel discount, surplus) over a month range.
@@ -107,7 +109,7 @@ kept out of unencrypted backups (`chmod 700`).
 - **s_ostoslista_status / get_shopping_lists / get_shopping_list / get_past_products / search_shopping_list_products** — S-ostoslista (SOK shopping-list app) via its GraphQL API. Logs in by itself through the S-Etukortti S-tunnus session while it is alive (once per call, 20 min cooldown after a failed flow); otherwise the human finishes the S-Etukortti login.
 - **create_shopping_list / add_shopping_list_items / update_shopping_list_items / remove_shopping_list_items / delete_shopping_list** — edit S-ostoslista lists. Items are free text or store products by EAN plus product name (matched in a store search for the name, since the API's EAN lookup is not open to this client; an EAN not found aborts the write). To add a product, search it with search_shopping_list_products and pass the result's ean and name. An item already open on the list (same EAN or same text) is not added twice but reported back, as are near matches. Never places orders; Scan & Go, shelf-label blinking and recommendation feedback are left out on purpose.
 - **share_shopping_list / claim_shared_shopping_list** — move lists between the phone and Muona with share links (`https://s-ostoslista.fi/liity/<id>`); see [S-ostoslista lists and sharing](#s-ostoslista-lists-and-sharing).
-- **sync_receipts** — Downloads S-Etukortti and Lidl receipts into the local SQLite purchase-history database (`data/receipts.sqlite`, `MUONA_DB_PATH`).
+- **sync_receipts** — Downloads S-Etukortti and Lidl receipts, and imports K-ryhmä's PDFs, into the local SQLite purchase-history database (`data/receipts.sqlite`, `MUONA_DB_PATH`).
 - **search_purchases** — Searches the local purchase history by item name, date range, store, chain and account (no network).
 - **get_purchased_items** — Everything bought between two dates in one call, from the local purchase history (no network): one row per product (times and weeks bought, quantity, total, first and last date) or every line, for one account or all. Up to 1,000 rows at a time; it always says what is left out.
 - **get_open_orders** — Online orders from s-kaupat.fi that are neither delivered nor cancelled, asked live: store, when ordered and last changed, delivery day and window, status, lines, fees and discounts, total, and whether and until when the order can still be changed or cancelled. See [S-kaupat orders and delivery times](#s-kaupat-orders-and-delivery-times).
@@ -212,6 +214,26 @@ Lidl's app at the shop. Muona changes nothing at Lidl.
 Lidl has no public API for this. Muona uses the one behind www.lidl.fi, which is undocumented
 and can change or close any day. It asks one thing at a time, and when Lidl refuses (HTTP 403 or
 429) it stops for at least 15 minutes.
+
+## K-ryhmä receipts
+
+Muona does not log in to K-ryhmä. The K-Ruoka app can share a receipt as a PDF, and Muona reads
+those from a folder:
+
+1. Set `MUONA_K_RECEIPTS_DIR` to a folder on the machine that runs Muona, and install
+   `pdftotext` there (package `poppler-utils`).
+2. In the app, open a receipt, share it as a PDF, and get the file into that folder: a synced
+   folder will do.
+
+New files are found at the next question about receipts or purchases, or by the automatic sync.
+Muona only reads the folder, and only files named as the app names them (`Kuitti_K….pdf`), also
+in folders inside it. A receipt shared twice is one purchase, and deleting a file does not remove
+its purchase from the history. A file that cannot be read is named in `problems` until it is
+replaced or removed.
+
+The history holds only the receipts you have shared, so its K-ryhmä sums are not everything you
+bought there. The kept text ends with the purchase: no payment card section, no warranty slips.
+The receipts belong to the main account. Without the setting there is none of this.
 
 ## S-kaupat orders and delivery times
 
@@ -432,6 +454,7 @@ runs lint and the type check.
 | `LOG_LEVEL` | pino log level (default: info) |
 | `BROWSER_DATA_DIR` | Persistent browser data directory (default: `.browser-data/`) |
 | `MUONA_DB_PATH` | Purchase-history SQLite database (default: `data/receipts.sqlite`) |
+| `MUONA_K_RECEIPTS_DIR` | [K-ryhmä receipts](#k-ryhmä-receipts): the folder of the PDFs that the K-Ruoka app shares (default: none) |
 | `MUONA_ACCOUNTS_PATH` | [Several accounts](#several-accounts): the file that lists them (default: `accounts.json` in the folder of the purchase database, if there is one) |
 | `S_ETUKORTTI_DATA_DIR` | S-Etukortti browser profile holding the login session (default: `.browser-data-s-etukortti/`) |
 | `S_ETUKORTTI_KEEPALIVE_HOURS` | How often the S-Etukortti session is refreshed, in hours (default 6, 1–24) |

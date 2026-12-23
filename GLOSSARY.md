@@ -8,10 +8,14 @@ never shared. The **main account** (key `main`) is the one Muona has without any
 configuration; the others are **extra accounts**.
 _Avoid_: "user", "profile" (that is the browser's folder).
 
-**Chain** — whose shop a purchase is from: `s-ryhma` or `lidl`. Every stored
+**Chain** — whose shop a purchase is from: `s-ryhma`, `lidl` or `k-ryhma`. Every stored
 receipt has one. Not the web stores of the product search, which are
 `k-ruoka`, `s-kaupat` and `alko`.
 _Avoid_: "store" for it; that is one shop.
+
+**Import** — reading the receipts that have come into the K-ryhmä folder as PDFs.
+There is no K-ryhmä login or sync: only what the user shares is known.
+_Avoid_: "K-Ruoka receipts"; K-Ruoka is the web store of the product search.
 
 **Stored under** — the account a purchase belongs to in the database: the first
 one whose sync listed it. It never changes afterwards.
