@@ -80,7 +80,9 @@ const cents = (euros: number): number => Math.round(euros * 100) / 100;
 export const sumEuros = (amounts: number[]): number =>
 	cents(amounts.reduce((sum, amount) => sum + amount, 0));
 
-const DEPOSIT = /^PANTT?I?(\s|$)|(PULLO|TÖLKKI|PANTTI|KORI).*PALAUTUS|PALAUTUS.*(PULLO|TÖLKKI)/i;
+// "Tölkkipantti 0,15" and the like are K-ryhmä's.
+const DEPOSIT =
+	/^PANTT?I?(\s|$)|^(PULLO|TÖLKKI|KORI)PANTTI(\s|$)|(PULLO|TÖLKKI|PANTTI|KORI).*PALAUTUS|PALAUTUS.*(PULLO|TÖLKKI)/i;
 const DISCOUNT = /^(%|KAMPANJA|KUPONKI)|ALENNUS|RABATT|ETU$/i;
 
 // A charge only a web shop order has, e.g. "VERKKOK.PAKKAUSMATERIAALIMAKSU".

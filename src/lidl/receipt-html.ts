@@ -5,7 +5,7 @@
 // The amounts come from the spans' data attributes. The printed text is cut to
 // the paper's width and is only used where there is no attribute.
 
-import type { ParsedReceipt, ReceiptItem } from "../receipt-text.ts";
+import { cents, discountLine, type ParsedReceipt, type ReceiptItem } from "../receipt-text.ts";
 import { type HtmlToken, plainText, tokenize } from "./html.ts";
 
 export type LidlReceiptText = { rawText: string; parsed: ParsedReceipt };
@@ -41,8 +41,6 @@ function parseAmount(text: string): number | null {
 	if (!match || value === null) return null;
 	return match[1] || match[3] ? -value : value;
 }
-
-const cents = (euros: number): number => Math.round(euros * 100) / 100;
 
 // In whole numbers, since 1.005 has no exact float: a half cent rounds up, away
 // from zero for a return.
@@ -102,8 +100,7 @@ function continues(span: Span, article: Article | null): boolean {
 function addDiscount(items: ReceiptItem[], article: Article | null, label: string, amount: number) {
 	const total = article ? cents(article.item.total + amount) : amount;
 	if (article === null || (article.item.total >= 0 && total < 0)) {
-		// Named so that the purchase history takes it for a discount, not a return.
-		items.push({ name: `Alennus: ${label}`, total: amount, notes: [] });
+		items.push(discountLine(label, amount));
 		return;
 	}
 	article.item.total = total;

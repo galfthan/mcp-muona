@@ -323,19 +323,22 @@ export function idsMissingDetail(receiptIds: string[], firstSeenSince: Date): Se
 	return new Set(receiptIds.filter((id) => settled.get(id, since) === null));
 }
 
-// Re-runs the parser over every S-group receipt that already has raw text (a
-// Lidl one is parsed from its markup, which is not stored) and rewrites
+// Re-runs a chain's parser over its receipts that already have raw text (Lidl has
+// none that could: its parser reads the markup, which is not stored) and rewrites
 // its items and parser_ok. Used after parser improvements so stored history
 // benefits without re-fetching from the API. The parser is injected to keep
 // this module free of a dependency on receipt-text.
-export function reparseStored(parse: (rawText: string) => ParsedReceipt): {
+export function reparseStored(
+	parse: (rawText: string) => ParsedReceipt,
+	chain: ReceiptChain = S_GROUP_CHAIN,
+): {
 	reparsed: number;
 	parserOk: number;
 } {
 	const instance = getDb();
 	const rows = instance
 		.query("SELECT receipt_id, raw_text FROM receipts WHERE raw_text IS NOT NULL AND chain = ?")
-		.all(S_GROUP_CHAIN);
+		.all(chain);
 	const parsed = z.array(z.object({ receipt_id: z.string(), raw_text: z.string() })).parse(rows);
 
 	let parserOk = 0;

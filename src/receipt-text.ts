@@ -24,6 +24,16 @@ export interface ParsedReceipt {
 	unparsedLines: string[];
 }
 
+export const cents = (euros: number): number => Math.round(euros * 100) / 100;
+
+// A discount that belongs to no article. Named so that the purchase history takes
+// it for a discount, not a return.
+export const discountLine = (label: string, amount: number): ReceiptItem => ({
+	name: `Alennus: ${label}`,
+	total: amount,
+	notes: [],
+});
+
 function parseAmount(text: string): number {
 	return Number.parseFloat(text.replace(",", "."));
 }
@@ -38,7 +48,7 @@ const PER = "(?:€|EUR)";
 const ITEM_LINE = new RegExp(`^\\*?(\\S.*?)\\s{2,}(-?${AMT})(?:\\s*EUR)?\\s*\\*?\\s*$`);
 // e.g. "  0,784 KG   1,99 €/KG", "  10,000 KWH 0,35 €/KWH" or old
 // "     2 KPL       1.15 EUR/KPL" (integer quantity, dot decimals, EUR/)
-const QUANTITY_LINE = new RegExp(
+export const QUANTITY_LINE = new RegExp(
 	`^\\s+(\\d+(?:[.,]\\d+)?)\\s*(${UNIT})\\s+(${AMT})\\s*${PER}\\/(${UNIT})\\s*$`,
 	"i",
 );
