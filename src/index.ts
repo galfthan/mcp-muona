@@ -25,6 +25,7 @@ import { accountLogger, logger } from "./logger.ts";
 import { onMainAccount } from "./tools/accounts.ts";
 import { registerAutoSyncTools } from "./tools/auto-sync.ts";
 import { registerCouponsTools } from "./tools/coupons.ts";
+import { registerDeliverySlotsTool } from "./tools/delivery-slots.ts";
 import { registerHistoryTools } from "./tools/history.ts";
 import { registerLoginTools } from "./tools/login.ts";
 import { registerOpenOrdersTool } from "./tools/open-orders.ts";
@@ -50,7 +51,7 @@ const INSTRUCTIONS = `Muona: Finnish grocery tools in three groups.
 2. Web store catalogs — get_stores, search_products: K-Ruoka, S-Kaupat and Alko product search. Not for shopping lists; use search_shopping_list_products there.
 
 3. S-Etukortti — receipts, purchase history, bonus, coupons and discounts (get_receipts, sync_receipts, search_purchases, get_purchased_items, purchase_history_stats, get_bonus_*, get_coupons, ...). To analyse many purchases (what is bought weekly, totals per product), call get_purchased_items once for the period instead of get_receipt for each. Needs a login the human finishes (email code or bank ID) via the s_etukortti_login_* tools; never try to get past those steps yourself.
-   Online orders from s-kaupat.fi that are still to be delivered: get_open_orders (same login). They are not in the receipts or the purchase history until delivered; never add them to those sums. Orders are only read, never made, changed or cancelled.`;
+   Online orders from s-kaupat.fi that are still to be delivered: get_open_orders (same login). They are not in the receipts or the purchase history until delivered; never add them to those sums. Free delivery and pickup times there: get_delivery_slots (postal code or store; no login). Orders and times are only read: nothing is ordered, reserved, changed or cancelled.`;
 
 function accountsInstructions(): string {
 	if (!hasSeveralAccounts()) return "";
@@ -76,6 +77,7 @@ function createServer(): McpServer {
 	registerHistoryTools(server);
 	registerPurchasedItemsTool(server);
 	registerOpenOrdersTool(server);
+	registerDeliverySlotsTool(server);
 	registerCouponsTools(server);
 	registerAutoSyncTools(server);
 	registerShoppingListTools(onMainAccount(server));
