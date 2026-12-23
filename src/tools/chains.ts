@@ -1,13 +1,12 @@
 // How the tools speak of the chains whose receipts they give.
 
 import * as z from "zod/v4";
-import { type Account, selectAccounts } from "../accounts.ts";
+import { type Account, hasSeveralAccounts, selectAccounts } from "../accounts.ts";
 import { SessionExpiredError } from "../browser/s-group/errors.ts";
 import { LIDL_CHAIN, RECEIPT_CHAINS, type ReceiptChain } from "../chain.ts";
 import { LidlLoginError } from "../lidl/errors.ts";
 import { hasLidlLogin } from "../lidl/session.ts";
 import { AccountsFailedError, type NamedFailure } from "../store/sync-accounts.ts";
-import { accountField } from "./accounts.ts";
 
 // The `chain` parameter, spread into a tool's input schema.
 export const chainInput = (what: string) => ({
@@ -29,7 +28,7 @@ export const problemOf =
 	(chain: ReceiptChain) =>
 	({ account, error, needsLogin }: Omit<NamedFailure, "ok">): ChainProblem => ({
 		chain,
-		...(accountField("").account === undefined ? {} : { account }),
+		...(hasSeveralAccounts() ? { account } : {}),
 		error,
 		needsLogin,
 	});

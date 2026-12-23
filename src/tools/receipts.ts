@@ -4,8 +4,10 @@ import { type Account, findAccount, hasSeveralAccounts, selectAccounts } from ".
 import { type AccountSyncStatus, getAutoSyncStatus } from "../auto-sync.ts";
 import * as sEtukortti from "../browser/s-etukortti.ts";
 import { sGroupAccount } from "../browser/s-group/index.ts";
+import { S_GROUP_CHAIN } from "../chain.ts";
+import { fetchLidlReceipt, fetchLidlReceipts, isLidlReceiptId } from "../lidl/receipts.ts";
 import { getLoginAges } from "../store/login-history.ts";
-import { listReceipts, readReceipt } from "./account-receipts.ts";
+import { readReceipt } from "./account-receipts.ts";
 import {
 	accountInput,
 	mainAccountNote,
@@ -13,6 +15,8 @@ import {
 	severalAccountsNote,
 } from "./accounts.ts";
 import { READ } from "./annotations.ts";
+import { listBothChains, readLidlReceipt } from "./chain-receipts.ts";
+import { chainInput, ONLY_THIS_CHAIN } from "./chains.ts";
 import { ok, run } from "./tool-result.ts";
 
 const DATE = z
@@ -54,13 +58,15 @@ export function registerReceiptTools(server: McpServer): void {
 	server.registerTool(
 		"get_receipts",
 		{
-			title: "S-Etukortti: list receipts",
+			title: "Receipts: list (S-Etukortti and Lidl)",
 			annotations: READ,
 			description:
-				"List S-Etukortti purchase receipts for the logged-in S-ryhmä member. " +
-				"Returns receipt IDs, store names, timestamps and totals. " +
-				"Defaults to the current calendar month. Use get_receipt for full line items. " +
-				"Requires an active session (see s_etukortti_session_status if this fails)." +
+				"List purchase receipts of the logged-in S-ryhmä member (S-Etukortti) and, with a Lidl " +
+				"login, of Lidl; `chain` says which. Returns receipt IDs, store names, timestamps and " +
+				"totals. Defaults to the current calendar month. Use get_receipt for full line items. " +
+				"Requires an active session (see s_etukortti_session_status or lidl_session_status if " +
+				"this fails). When only one chain could be read, `problems` says which one is missing " +
+				"and why: tell the user, since the list is then not complete." +
 				(hasSeveralAccounts()
 					? `${severalAccountsNote()} \`failedAccounts\` names an account whose receipts could ` +
 						"not be read. A receipt that several accounts can see is listed once."
@@ -71,17 +77,20 @@ export function registerReceiptTools(server: McpServer): void {
 					"Last day to include (default: last day of current month)",
 				),
 				...accountInput(ONLY_THIS_ACCOUNT),
+				...chainInput(ONLY_THIS_CHAIN),
 			}),
 		},
-		async ({ startDate, endDate, account }) =>
+		async ({ startDate, endDate, account, chain }) =>
 			run("Error fetching receipts", async () => {
 				const defaults = currentMonthRange();
 				return ok(
-					await listReceipts({
+					await listBothChains({
 						startDate: startDate ?? defaults.startDate,
 						endDate: endDate ?? defaults.endDate,
 						account: account === undefined ? null : findAccount(account),
+						only: chain,
 						fetchReceipts: sEtukortti.fetchReceipts,
+						fetchLidlReceipts,
 					}),
 				);
 			}),
@@ -90,28 +99,27 @@ export function registerReceiptTools(server: McpServer): void {
 	server.registerTool(
 		"get_receipt",
 		{
-			title: "S-Etukortti: one receipt",
+			title: "Receipts: one receipt",
 			annotations: READ,
 			description:
-				"Fetch one S-Etukortti receipt by receiptId (from get_receipts). Returns the raw " +
+				"Fetch one S-Etukortti or Lidl receipt by receiptId (from get_receipts). Returns the raw " +
 				"printed receipt text plus parsed line items (name, price, quantity, discounts).",
 			inputSchema: z.object({
 				receiptId: z
 					.string()
 					.min(1)
-					.describe("Receipt ID from get_receipts, e.g. '123456_1111111'"),
+					.describe("Receipt ID from get_receipts, e.g. '123456_1111111' or 'lidl-1111'"),
 				...accountInput("Read it with this account's login; rarely needed."),
 			}),
 		},
 		async ({ receiptId, account }) =>
 			run("Error fetching receipt", async () => {
-				return ok(
-					await readReceipt(
-						receiptId,
-						account === undefined ? null : findAccount(account),
-						sEtukortti.fetchReceipt,
-					),
-				);
+				const asked = account === undefined ? null : findAccount(account);
+				if (isLidlReceiptId(receiptId)) {
+					return ok(await readLidlReceipt(receiptId, asked, fetchLidlReceipt));
+				}
+				const receipt = await readReceipt(receiptId, asked, sEtukortti.fetchReceipt);
+				return ok({ ...receipt, chain: S_GROUP_CHAIN });
 			}),
 	);
 

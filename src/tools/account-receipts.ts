@@ -3,6 +3,7 @@
 
 import { type Account, configuredAccounts, findAccount, isConfiguredAccount } from "../accounts.ts";
 import type { ReceiptDetail, ReceiptSummary } from "../browser/s-etukortti.ts";
+import { type ReceiptChain, S_GROUP_CHAIN } from "../chain.ts";
 import { parseReceiptText } from "../receipt-text.ts";
 import {
 	getReceipt,
@@ -10,7 +11,11 @@ import {
 	listStoredReceipts,
 	storedAccountsOf,
 } from "../store/receipts-db.ts";
-import { type AccountFailure, accountFailure } from "../store/sync-accounts.ts";
+import {
+	type AccountFailure,
+	AccountsFailedError,
+	accountFailure,
+} from "../store/sync-accounts.ts";
 import { accountField } from "./accounts.ts";
 
 export type ListReceiptsParams = {
@@ -18,14 +23,17 @@ export type ListReceiptsParams = {
 	endDate: string;
 	// Null: every account, those with stored receipts only included.
 	account: Account | null;
+	chain?: ReceiptChain;
+	// Whom to ask the shop for (default: those the account covers).
+	asked?: Account[];
 	fetchReceipts(startDate: string, endDate: string, account: string): Promise<ReceiptSummary[]>;
 };
 
 type ListedReceipt = ReceiptSummary & { account: string };
 
 export async function listReceipts(params: ListReceiptsParams) {
-	const { startDate, endDate, account } = params;
-	const asked = account ? [account] : configuredAccounts();
+	const { startDate, endDate, account, chain = S_GROUP_CHAIN } = params;
+	const asked = params.asked ?? (account ? [account] : configuredAccounts());
 	const live = await fetchLive(params, asked);
 	const failures = live.flatMap(({ failure }) => (failure ? [failure] : []));
 	const { rows: listed, others } = attribute(
@@ -33,14 +41,14 @@ export async function listReceipts(params: ListReceiptsParams) {
 		account?.key ?? null,
 	);
 	const known = new Set(listed.map(({ receiptId }) => receiptId));
-	const removed = account ? [] : storedOfRemoved(startDate, endDate);
+	const removed = account ? [] : storedOfRemoved(startDate, endDate, chain);
 	const rows = [...listed, ...removed.filter(({ receiptId }) => !known.has(receiptId))];
-	if (failures.length === asked.length && rows.length === 0) {
+	if (asked.length > 0 && failures.length === asked.length && rows.length === 0) {
 		const [only] = failures;
 		if (failures.length === 1 && only) throw only.cause;
-		throw new Error(failures.map((f) => `${f.account}: ${f.error}`).join(" "));
+		throw new AccountsFailedError(failures.map(({ cause, ...failure }) => failure));
 	}
-	// One account's own list keeps the order S-Etukortti gave it.
+	// One account's own list keeps the order the shop gave it.
 	if (asked.length > 1 || rows.length > listed.length) {
 		rows.sort((a, b) => Date.parse(b.transactionStart) - Date.parse(a.transactionStart));
 	}
@@ -96,11 +104,14 @@ function attribute(
 
 // Accounts taken out of the configuration cannot be asked, but what they bought
 // is still in every sum.
-function storedOfRemoved(startDate: string, endDate: string): ListedReceipt[] {
+function storedOfRemoved(startDate: string, endDate: string, chain: ReceiptChain): ListedReceipt[] {
 	return listStoredAccounts()
 		.filter((key) => !isConfiguredAccount(key))
 		.flatMap((key) =>
-			listStoredReceipts(startDate, endDate, key).map((receipt) => ({ ...receipt, account: key })),
+			listStoredReceipts(startDate, endDate, key, chain).map((receipt) => ({
+				...receipt,
+				account: key,
+			})),
 		);
 }
 
