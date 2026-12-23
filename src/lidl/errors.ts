@@ -29,7 +29,7 @@ export class LidlRefusedError extends LidlError {
 	override name = "LidlRefusedError";
 }
 
-// No answer, or a 5xx. Whether a write took effect is then unknown.
+// No answer, or a 5xx.
 export class LidlNoAnswerError extends LidlError {
 	override name = "LidlNoAnswerError";
 }

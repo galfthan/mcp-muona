@@ -137,7 +137,7 @@ export class FakeLidl {
 		if (answer) return answer;
 		if (url.origin === ACCOUNTS) return this.accounts(url, cookies);
 		if (url.origin !== SHOP) throw new Error(`asked ${url.origin}`);
-		return this.shop(method, url, headers, cookies);
+		return this.shop(url, cookies);
 	};
 
 	private accounts(url: URL, cookies: Map<string, string>): Response {
@@ -151,7 +151,7 @@ export class FakeLidl {
 		]);
 	}
 
-	private shop(method: string, url: URL, headers: Headers, cookies: Map<string, string>): Response {
+	private shop(url: URL, cookies: Map<string, string>): Response {
 		const live = cookies.get("authToken") === `secret-token-${this.token}`;
 		switch (url.pathname) {
 			case "/user-api/login":
@@ -176,7 +176,7 @@ export class FakeLidl {
 		}
 		if (!live) return new Response(null, { status: 401 });
 		if (url.pathname.startsWith("/mre/")) return this.tickets(url);
-		return this.promotions(method, url, headers, cookies);
+		return this.promotions(url);
 	}
 
 	private tickets(url: URL): Response {
@@ -211,31 +211,9 @@ export class FakeLidl {
 		});
 	}
 
-	private promotions(
-		method: string,
-		url: URL,
-		headers: Headers,
-		cookies: Map<string, string>,
-	): Response {
-		const allowed = headers.get("authorization") === `Bearer secret-bearer-${this.token}`;
-		if (url.pathname === "/prm/antiforgerytoken") {
-			if (!allowed) return new Response(null, { status: 401 });
-			return json({}, [["set-cookie", "XSRF-TOKEN=secret-csrf; Path=/"]]);
-		}
-		if (url.pathname === "/prm/api/v1/FI/promotionslist") {
-			const activatedCount = this.coupons.filter((c) => c.isActivated).length;
-			return json({ sections: [{ id: "AllStores", promotions: this.coupons }], activatedCount });
-		}
-		const id = /^\/prm\/api\/v1\/FI\/promotions\/([^/]+)\/activation$/.exec(url.pathname)?.[1];
-		const coupon = this.coupons.find((c) => c.id === id);
-		const csrf = headers.get("x-csrf-token");
-		if (!coupon || !allowed || csrf !== "secret-csrf" || cookies.get("XSRF-TOKEN") !== csrf) {
-			return new Response("", { status: 400 });
-		}
-		if (coupon.isActivated === (method === "POST")) {
-			return new Response("PromotionIsProcessing", { status: 412 });
-		}
-		coupon.isActivated = method === "POST";
-		return new Response(null, { status: 202 });
+	private promotions(url: URL): Response {
+		if (url.pathname !== "/prm/api/v1/FI/promotionslist") return new Response("", { status: 404 });
+		const activatedCount = this.coupons.filter((c) => c.isActivated).length;
+		return json({ sections: [{ id: "AllStores", promotions: this.coupons }], activatedCount });
 	}
 }

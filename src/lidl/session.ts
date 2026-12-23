@@ -27,9 +27,7 @@ import { createLidlHttp, type Jar, type LidlAnswer, type LidlHttp } from "./http
 import { fileLoginStore, type LidlLogin, type LidlLoginStore } from "./session-store.ts";
 
 const TOKEN_PATH = "/mla/api/v1/token";
-const CSRF_PATH = "/prm/antiforgerytoken";
 const TOKEN_COOKIE = "authToken";
-const CSRF_COOKIE = "XSRF-TOKEN";
 const MAX_HOPS = 12;
 // An expired login is not tried on every call, but not given up for good
 // either: Lidl may only have shown its login page by mistake.
@@ -104,12 +102,6 @@ export type LidlSession = {
 		params: Record<string, string>,
 		schema: S,
 	): Promise<z.infer<S>>;
-	// Sent once, whatever comes of it: it may have taken effect.
-	write(
-		method: "POST" | "DELETE",
-		path: string,
-		params: Record<string, string>,
-	): Promise<LidlAnswer>;
 	probe(): Promise<LidlProbe>;
 	adopt(cookies: LidlCookie[]): Promise<void>;
 };
@@ -185,16 +177,16 @@ export function createLidlSession(deps: LidlSessionDeps): LidlSession {
 		await renewal.done;
 	}
 
-	async function get(url: URL, headers?: Record<string, string>): Promise<LidlAnswer> {
+	async function get(url: URL): Promise<LidlAnswer> {
 		const id = requireLogin();
 		const jar = jarOf(id);
 		// A renewal under way is about to replace the token.
 		if (renewal?.id === id) await renewal.done;
 		const usedToken = tokenOf(id);
-		const answer = await http.send({ url, jar, headers });
+		const answer = await http.send({ url, jar });
 		if (!asksForLogin(answer)) return answer;
 		await renew(id, usedToken);
-		const second = await http.send({ url, jar, headers });
+		const second = await http.send({ url, jar });
 		if (!asksForLogin(second)) return second;
 		throw new LidlLoginError("expired", "Lidl does not accept the login even after renewing it.");
 	}
@@ -216,28 +208,6 @@ export function createLidlSession(deps: LidlSessionDeps): LidlSession {
 		throw new LidlError(
 			`Lidl answered in a form Muona does not know (${where}); Muona needs an update.`,
 		);
-	}
-
-	async function write(
-		method: "POST" | "DELETE",
-		path: string,
-		params: Record<string, string>,
-	): Promise<LidlAnswer> {
-		const { token } = await getJson(TOKEN_PATH, {}, TokenSchema);
-		const id = requireLogin();
-		const authorization = `Bearer ${token}`;
-		const issued = await get(shopUrl(CSRF_PATH), { authorization });
-		const url = shopUrl(path, params);
-		const csrf = cookieValue(current(id)?.cookies ?? [], CSRF_COOKIE, url, now());
-		if (issued.status >= 300 || csrf === null) {
-			throw new LidlError("Lidl gave no permission to change anything. Nothing was changed.");
-		}
-		return http.send({
-			url,
-			jar: jarOf(id),
-			method,
-			headers: { authorization, "x-csrf-token": csrf },
-		});
 	}
 
 	async function probe(): Promise<LidlProbe> {
@@ -284,7 +254,7 @@ export function createLidlSession(deps: LidlSessionDeps): LidlSession {
 		logger.info({ cookies: jar.length }, "Lidl login adopted");
 	}
 
-	return { hasLogin: store.exists, getJson, write, probe, adopt };
+	return { hasLogin: store.exists, getJson, probe, adopt };
 }
 
 const sessions = new Map<string, LidlSession>();

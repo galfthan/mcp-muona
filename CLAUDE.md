@@ -8,8 +8,8 @@ upstream's; credit it in user-facing docs). It fetches purchase receipts from th
 (s-etukortti.fi) and open orders from s-kaupat.fi for a logged-in user. S-kaupat access is
 read-only: never place, change or cancel an order, reserve a delivery slot, or touch the cart,
 profile or cards. Lidl (`src/lidl/`) is optional: receipts and coupons from www.lidl.fi's
-undocumented API, with the cookies of a login the human made; the only write is activating or
-deactivating a coupon. Login uses an email one-time code (OTP)
+undocumented API, with the cookies of a login the human made, and read-only: activating a coupon
+starts a 15-minute countdown, so never do it. Login uses an email one-time code (OTP)
 entered manually into a persistent Playwright browser profile; scheduled runs
 reuse that session. Single-client personal tool — keep auth, session management,
 and infrastructure simple rather than building for multi-tenant scale.

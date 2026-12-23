@@ -71,7 +71,6 @@ async function call(name: string, args: Record<string, unknown> = {}) {
 }
 
 const logIn = () => adoptLidlSession("main", lidl.cookies());
-const writes = () => lidl.requests.filter((request) => !request.startsWith("GET"));
 
 test("coupons with their prices, validity and state", async () => {
 	await logIn();
@@ -106,61 +105,6 @@ test("without a login the error carries the mark a dashboard looks for", async (
 	const { text, isError } = await call("get_lidl_coupons");
 	expect(isError).toBe(true);
 	expect(text).toContain("lidl_login");
-});
-
-describe("set_lidl_coupon", () => {
-	const set = (couponId: string, activated: boolean) =>
-		call("set_lidl_coupon", { couponId, activated });
-
-	test("activates and deactivates, sending each once", async () => {
-		await logIn();
-		expect((await set("C-1", true)).json()).toMatchObject({
-			couponId: "C-1",
-			activated: true,
-			changed: true,
-			coupon: { id: "C-1", activated: true },
-		});
-		expect((await set("C-1", false)).json()).toMatchObject({ changed: true });
-		const url = "www.lidl.fi/prm/api/v1/FI/promotions/C-1/activation?language=fi-FI";
-		expect(writes()).toEqual([`POST ${url}`, `DELETE ${url}`]);
-	});
-
-	test("works with a token that has to be renewed first", async () => {
-		await logIn();
-		lidl.expireToken();
-		expect((await set("C-1", true)).json()).toMatchObject({ changed: true });
-		expect(writes()).toHaveLength(1);
-	});
-
-	test("sends nothing for a coupon that is so already, or that is not there", async () => {
-		await logIn();
-		expect((await set("C-2", true)).json()).toMatchObject({ changed: false });
-		const { text, isError } = await set("../../x", true);
-		expect(isError).toBe(true);
-		expect(text).toContain("Nothing was changed");
-		expect(writes()).toEqual([]);
-	});
-
-	test("passes on Lidl's reason", async () => {
-		await logIn();
-		lidl.intercept = (method) =>
-			method === "POST" ? new Response("PromotionIsProcessing", { status: 412 }) : null;
-		expect((await set("C-1", true)).text).toContain("PromotionIsProcessing");
-	});
-
-	test("never sends again what may have taken effect", async () => {
-		await logIn();
-		for (const answer of [new Error("reset"), new Response("", { status: 502 })]) {
-			lidl.requests = [];
-			lidl.intercept = (method) => (method === "POST" ? answer : null);
-			expect((await set("C-1", true)).text).toContain("not known whether");
-			expect(writes()).toHaveLength(1);
-		}
-		lidl.requests = [];
-		lidl.intercept = (method) => (method === "POST" ? new Response(null, { status: 401 }) : null);
-		expect((await set("C-1", true)).isError).toBe(true);
-		expect(writes()).toHaveLength(1);
-	});
 });
 
 describe("lidl_session_status", () => {

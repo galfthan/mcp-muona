@@ -2,11 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { MAIN_ACCOUNT } from "../account.ts";
 import { type Account, findAccount, hasSeveralAccounts, selectAccounts } from "../accounts.ts";
-import { fetchLidlCoupons, setLidlCoupon } from "../lidl/coupons.ts";
+import { fetchLidlCoupons } from "../lidl/coupons.ts";
 import { lidlSession } from "../lidl/session.ts";
 import { getLidlSyncProgress } from "../store/lidl-sync.ts";
 import { accountField, accountInput } from "./accounts.ts";
-import { READ, WRITE } from "./annotations.ts";
+import { READ } from "./annotations.ts";
 import { ok, run } from "./tool-result.ts";
 
 const WHOSE = "Whose Lidl login to use (default: the main account's).";
@@ -19,10 +19,9 @@ export function registerLidlTools(server: McpServer): void {
 			annotations: READ,
 			description:
 				"List the user's Lidl Plus coupons from www.lidl.fi, with their prices, validity (Finnish " +
-				"time) and whether each is activated. A coupon counts at the till only when activated: " +
-				"set_lidl_coupon does that. `locked` ones cannot be activated now, and `processing` " +
-				"means Lidl is still working on the last change. Needs a Lidl login (see " +
-				"lidl_session_status). S-ryhmä's coupons are in get_coupons.",
+				"time) and whether each is activated. Muona cannot activate one, and must not suggest doing " +
+				"it ahead: it starts a 15-minute countdown to use the coupon, so the user does it in " +
+				"Lidl's app at the shop. Needs a Lidl login (see lidl_session_status). S-ryhmä's coupons are in get_coupons.",
 			inputSchema: z.object({ ...accountInput(WHOSE) }),
 		},
 		async ({ account }) =>
@@ -35,30 +34,6 @@ export function registerLidlTools(server: McpServer): void {
 					activatedCount: coupons.filter(({ activated }) => activated).length,
 					coupons,
 				});
-			}),
-	);
-
-	server.registerTool(
-		"set_lidl_coupon",
-		{
-			title: "Lidl: activate or deactivate a coupon",
-			annotations: { ...WRITE, idempotentHint: true },
-			description:
-				"Activate or deactivate one Lidl Plus coupon, by its id from get_lidl_coupons. Only when " +
-				"the user asks for it. It is their real coupon, but nothing is bought, and it can be " +
-				"turned back. `changed` is false when it already was so; `coupon` is how Lidl lists it " +
-				"afterwards. If Lidl does not answer, read get_lidl_coupons before trying again.",
-			inputSchema: z.object({
-				couponId: z.string().min(1).describe("The coupon's id from get_lidl_coupons"),
-				activated: z.boolean().describe("true to activate it, false to deactivate it"),
-				...accountInput(WHOSE),
-			}),
-		},
-		async ({ couponId, activated, account }) =>
-			run("Error changing Lidl coupon", async () => {
-				const { key } = findAccount(account ?? MAIN_ACCOUNT);
-				const result = await setLidlCoupon(couponId, activated, key);
-				return ok({ ...accountField(key), couponId, activated, ...result });
 			}),
 	);
 

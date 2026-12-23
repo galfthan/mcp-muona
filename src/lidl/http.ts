@@ -24,8 +24,6 @@ export type Jar = {
 export type LidlRequest = {
 	url: URL;
 	jar: Jar;
-	method?: "GET" | "POST" | "DELETE";
-	headers?: Record<string, string>;
 };
 
 export type LidlAnswer = { status: number; url: URL; location: URL | null; body: string };
@@ -63,7 +61,7 @@ export function createLidlHttp(options: LidlHttpOptions = {}): LidlHttp {
 	let queue: Promise<unknown> = Promise.resolve();
 	let refusedUntil = 0;
 
-	async function request({ url, jar, method = "GET", headers }: LidlRequest): Promise<LidlAnswer> {
+	async function request({ url, jar }: LidlRequest): Promise<LidlAnswer> {
 		if (!isLidlUrl(url)) throw new LidlError("Refused to send a Lidl request to another host.");
 		if (now() < refusedUntil) {
 			const minutes = Math.ceil((refusedUntil - now()) / 60_000);
@@ -76,13 +74,13 @@ export function createLidlHttp(options: LidlHttpOptions = {}): LidlHttp {
 		let body: string;
 		try {
 			res = await fetchFn(url.href, {
-				method,
+				// Never anything else: Muona changes nothing at Lidl.
+				method: "GET",
 				redirect: "manual",
 				headers: {
 					"user-agent": USER_AGENT,
 					accept: "application/json, text/html;q=0.9",
 					"accept-language": "fi-FI",
-					...headers,
 					...(cookie ? { cookie } : {}),
 				},
 				signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -99,7 +97,7 @@ export function createLidlHttp(options: LidlHttpOptions = {}): LidlHttp {
 			);
 		}
 		const { status } = res;
-		if (status === 429 || (status === 403 && method === "GET")) {
+		if (status === 429 || status === 403) {
 			refusedUntil = pauseAfterRefusal(res, now());
 			logger.warn({ status, host: url.hostname }, "Lidl refused a request; pausing");
 			throw new LidlRefusedError(

@@ -116,7 +116,6 @@ kept out of unencrypted backups (`chmod 700`).
 - **configure_auto_sync / auto_sync_status** — Turn the background receipt sync on or off, change how often and at which hours it runs, and see when it last ran and when it runs next.
 - **get_coupons** — Your personalised S-Etukortti coupons and offers. Prices are read from the coupon text, and whether you have already used a coupon is a guess based on the local purchase history, so run `sync_receipts` first.
 - **get_lidl_coupons** — Your Lidl Plus coupons: offer, prices, validity and whether each is activated.
-- **set_lidl_coupon** — Activates or deactivates one Lidl Plus coupon, when you ask for it.
 - **lidl_session_status** — Whether the Lidl login works, and when Lidl's receipts were last synced.
 
 ## Local purchase history
@@ -207,8 +206,8 @@ at a time, newest first, so a long history takes a few runs. A line's total is a
 discounts. A receipt whose lines do not add up to its total is stored and marked (`parser_ok`
 0), and its total is right all the same.
 
-**Coupons.** Activating is the only thing Muona changes at Lidl. That part follows descriptions
-of Lidl's British site and has not been tried against the Finnish one.
+**Coupons** are only read. Activating one starts a 15-minute countdown to use it, so do that in
+Lidl's app at the shop. Muona changes nothing at Lidl.
 
 Lidl has no public API for this. Muona uses the one behind www.lidl.fi, which is undocumented
 and can change or close any day. It asks one thing at a time, and when Lidl refuses (HTTP 403 or
