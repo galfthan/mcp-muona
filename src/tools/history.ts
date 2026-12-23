@@ -1,7 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { configuredAccounts, hasSeveralAccounts, selectAccounts } from "../accounts.ts";
+import { LIDL_CHAIN } from "../chain.ts";
 import { defaultSyncRange, helsinkiTodayDate } from "../date-range.ts";
+import { importKReceipts } from "../k-group/import.ts";
 import { syncLidlAccounts } from "../store/lidl-sync.ts";
 import {
 	getStats,
@@ -20,7 +22,7 @@ import {
 	severalAccountsNote,
 } from "./accounts.ts";
 import { LOCAL_READ, WRITE } from "./annotations.ts";
-import { accountsAtLidl, chainInput, ONLY_THIS_CHAIN } from "./chains.ts";
+import { accountsAtLidl, chainInput, kImportFor, ONLY_THIS_CHAIN } from "./chains.ts";
 import { syncChains } from "./sync-chains.ts";
 import { ok, run } from "./tool-result.ts";
 
@@ -45,8 +47,9 @@ export function registerHistoryTools(server: McpServer): void {
 				"auto-sync keeps recent days current, so a routine call needs no dates.\n" +
 				"With a Lidl login it also fetches Lidl's new receipts, whatever the dates: `lidl` has " +
 				"that result. The first runs bring Lidl's older receipts in shares; call again while " +
-				"`historyComplete` is false. A chain that failed is named in `problems`, and the other " +
-				"one's receipts are stored all the same." +
+				"`historyComplete` is false. With a folder of K-ryhmä's receipt PDFs set up " +
+				"it imports the new files too (`kRyhma`). A chain that failed is named in `problems`, " +
+				"and the others' receipts are stored all the same." +
 				(hasSeveralAccounts()
 					? " Syncs all accounts, one after the other; `accounts` has the full result of each, " +
 						"`failedAccounts` names what failed, and the top-level counts are sums. It is an " +
@@ -63,13 +66,16 @@ export function registerHistoryTools(server: McpServer): void {
 		},
 		async ({ startDate, endDate, account, chain }) =>
 			run("Error syncing receipts", async () => {
-				const atLidl = accountsAtLidl(account, chain);
+				const wantsLidl = chain === undefined || chain === LIDL_CHAIN;
+				const atLidl = wantsLidl ? accountsAtLidl(account, chain) : [];
 				const today = helsinkiTodayDate();
 				const fallback = defaultSyncRange();
 				const rangeOf = (key: string) =>
 					resolveManualSyncRange({ startDate, endDate }, today, fallback, key);
 				// Taken before the sync, which moves the day it starts from.
 				const accounts = selectAccounts(account);
+				const [first] = accounts;
+				const importK = kImportFor(account === undefined ? undefined : first?.key, chain);
 				const ranges = new Map(accounts.map(({ key }) => [key, rangeOf(key)]));
 				const syncSGroup = async () => {
 					const results = await syncAccounts({
@@ -82,7 +88,7 @@ export function registerHistoryTools(server: McpServer): void {
 					return describeSync(results, ranges);
 				};
 				const syncLidl = atLidl.length > 0 ? () => syncLidlAccounts(atLidl) : null;
-				return ok(await syncChains({ chain, syncSGroup, syncLidl }));
+				return ok(await syncChains({ chain, syncSGroup, syncLidl, importK }));
 			}),
 	);
 
@@ -95,8 +101,8 @@ export function registerHistoryTools(server: McpServer): void {
 				"Search the local purchase-history database (no network access) for previously " +
 				"purchased items by name, date range, and/or store. For everything bought in a period or " +
 				"totals per product, use get_purchased_items. Use sync_receipts first if the database " +
-				"is empty or stale (see purchase_history_stats). Covers S-ryhmä and Lidl; `chain` says " +
-				"which each item is from." +
+				"is empty or stale (see purchase_history_stats). Covers S-ryhmä, Lidl and K-ryhmä; " +
+				"`chain` says which each item is from." +
 				severalAccountsNote(),
 			inputSchema: z.object({
 				query: z.string().optional().describe("Case-insensitive substring match against item name"),
@@ -120,6 +126,7 @@ export function registerHistoryTools(server: McpServer): void {
 		},
 		async ({ query, startDate, endDate, store, account: label, chain, limit }) =>
 			run("Error searching purchase history", async () => {
+				await importKReceipts();
 				const account = findStoredAccount(label);
 				const items = searchItems({
 					nameLike: query,
@@ -146,8 +153,8 @@ export function registerHistoryTools(server: McpServer): void {
 				"Summary of the local long-term purchase-history database: receipt and item counts, " +
 				"the covered date range, and how many receipts failed to parse cleanly. This database " +
 				"is built by sync_receipts and searched by search_purchases; call this to check whether " +
-				"it's populated and up to date before relying on it. Covers S-ryhmä and Lidl; when both " +
-				"have purchases, `byChain` splits the figures." +
+				"it's populated and up to date before relying on it. Covers S-ryhmä, Lidl and K-ryhmä; " +
+				"when several have purchases, `byChain` splits the figures." +
 				(hasSeveralAccounts()
 					? " The figures cover all accounts; `byAccount` splits them the same way."
 					: ""),
@@ -158,6 +165,7 @@ export function registerHistoryTools(server: McpServer): void {
 		},
 		async ({ account, chain }) =>
 			run("Error reading purchase history stats", async () => {
+				await importKReceipts();
 				const only = findStoredAccount(account);
 				const chains = chain ? [] : listStoredChains();
 				return ok({

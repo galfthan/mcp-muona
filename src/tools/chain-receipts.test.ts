@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { forgetAccounts } from "../accounts.ts";
 import type { ReceiptSummary } from "../browser/s-etukortti.ts";
 import { SessionExpiredError } from "../browser/s-group/errors.ts";
+import { importKReceipts } from "../k-group/import.ts";
+import { kReceiptText } from "../k-group/test-fakes.ts";
 import { LidlLoginError } from "../lidl/errors.ts";
 import { createLidlHttp } from "../lidl/http.ts";
 import { fetchLidlReceipt, fetchLidlReceipts } from "../lidl/receipts.ts";
@@ -14,7 +16,8 @@ import { FakeLidl, fakeReceipt } from "../lidl/test-fakes.ts";
 import { syncLidlAccounts, syncLidlReceipts } from "../store/lidl-sync.ts";
 import { closeDb, upsertReceiptSummary } from "../store/receipts-db.ts";
 import { closeSettingsDb } from "../store/settings.ts";
-import { listBothChains, readLidlReceipt } from "./chain-receipts.ts";
+import { listChains, readKReceipt, readLidlReceipt } from "./chain-receipts.ts";
+import { kImportFor } from "./chains.ts";
 import { syncChains } from "./sync-chains.ts";
 
 let dir: string;
@@ -37,6 +40,7 @@ afterEach(() => {
 	forgetAccounts();
 	rmSync(dir, { recursive: true, force: true });
 	delete process.env.MUONA_DB_PATH;
+	delete process.env.MUONA_K_RECEIPTS_DIR;
 });
 
 const logIn = (account = "main") => adoptLidlSession(account, lidl.cookies());
@@ -54,8 +58,8 @@ const prisma = async () => [atPrisma("1_1", "10")];
 const noPrisma = async () => {
 	throw expired;
 };
-const list = (params: Partial<Parameters<typeof listBothChains>[0]> = {}) =>
-	listBothChains({ ...july, only: undefined, fetchReceipts: prisma, ...params });
+const list = (params: Partial<Parameters<typeof listChains>[0]> = {}) =>
+	listChains({ ...july, only: undefined, fetchReceipts: prisma, ...params });
 
 describe("get_receipts", () => {
 	test("gives both chains' receipts, newest first, each with its chain", async () => {
@@ -220,5 +224,96 @@ describe("sync_receipts", () => {
 		await expect(syncChains({ chain: "lidl", syncSGroup: good, syncLidl })).rejects.toThrow(
 			"lidl_login",
 		);
+	});
+});
+
+describe("K-ryhmä's receipts", () => {
+	const ID = "k-1234567-8-20260715-K003-M012345-6789";
+	const importK = () => importKReceipts({ toText: (path) => Bun.file(path).text() });
+
+	const setUp = () => {
+		process.env.MUONA_K_RECEIPTS_DIR = join(dir, "k");
+		mkdirSync(join(dir, "k"));
+		const file = join(dir, "k", "Kuitti_K-1.pdf");
+		writeFileSync(file, kReceiptText({ date: "15.7.2026" }));
+		utimesSync(file, 1, 1);
+	};
+	const failing = () => {
+		process.env.MUONA_K_RECEIPTS_DIR = join(dir, "missing");
+	};
+
+	test("come among the others from the database, for the dates asked", async () => {
+		await logIn();
+		setUp();
+		const result = await list({ importK });
+		expect(result.receipts.map((r) => [r.receiptId, r.chain])).toEqual([
+			["lidl-B", "lidl"],
+			[ID, "k-ryhma"],
+			["1_1", "s-ryhma"],
+			["lidl-A", "lidl"],
+		]);
+		expect(result).not.toHaveProperty("problems");
+		expect(await list({ importK, only: "k-ryhma" })).toMatchObject({
+			count: 1,
+			receipts: [{ placeOfBusinessName: "K-Supermarket Testilä", totalAmount: 34.78 }],
+		});
+		expect(await list({ importK, only: "k-ryhma", endDate: "2026-07-14" })).toMatchObject({
+			count: 0,
+		});
+		expect(await list({ importK, only: "s-ryhma" })).toMatchObject({ count: 1 });
+	});
+
+	test("come without any login, with the S-group as a problem", async () => {
+		setUp();
+		expect(await list({ importK, fetchReceipts: noPrisma })).toMatchObject({
+			count: 1,
+			receipts: [{ receiptId: ID }],
+			problems: [{ chain: "s-ryhma", needsLogin: true }],
+		});
+	});
+
+	test("their failure is a problem beside the others, and an error alone", async () => {
+		failing();
+		expect(await list({ importK })).toMatchObject({
+			count: 1,
+			problems: [{ chain: "k-ryhma", needsLogin: false, error: expect.stringContaining("ENOENT") }],
+		});
+		await expect(list({ importK, fetchReceipts: noPrisma })).rejects.toThrow(/Blocked.*ENOENT/);
+	});
+
+	test("asking for them without a folder says how to set it up", async () => {
+		await expect(list({ only: "k-ryhma" })).rejects.toThrow("MUONA_K_RECEIPTS_DIR");
+	});
+
+	test("one receipt, or why there is none", async () => {
+		setUp();
+		expect(await readKReceipt(ID, importK)).toMatchObject({
+			receiptId: ID,
+			chain: "k-ryhma",
+			store: "K-Supermarket Testilä",
+			transactionStart: "2026-07-15T18:05:00+03:00",
+			totalAmount: 34.78,
+			parsedTotal: 34.78,
+			rawText: expect.stringContaining("Testi lohi tapaan"),
+		});
+		await expect(readKReceipt("k-none", importK)).rejects.toThrow("PDF files");
+	});
+
+	test("sync_receipts imports them whatever happens to the others", async () => {
+		setUp();
+		const kGroup = kImportFor(undefined, undefined, importK);
+		const both = { chain: undefined, syncLidl: null, importK: kGroup };
+		expect(await syncChains({ ...both, syncSGroup: noPrisma })).toEqual({
+			kRyhma: { imported: 1, parserMismatches: [], unreadable: [] },
+			problems: [{ chain: "s-ryhma", needsLogin: true, error: expired.message }],
+		});
+		failing();
+		const good = async () => ({ detailsFetched: 1 });
+		expect(await syncChains({ ...both, syncSGroup: good })).toMatchObject({
+			detailsFetched: 1,
+			kRyhma: { ok: false },
+			problems: [{ chain: "k-ryhma" }],
+		});
+		await expect(syncChains({ ...both, syncSGroup: noPrisma })).rejects.toThrow(/Blocked.*ENOENT/);
 	});
 });

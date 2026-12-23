@@ -21,6 +21,7 @@ import { warmup as warmupAlko } from "./browser/alko.ts";
 import { sGroupAccount } from "./browser/s-group/index.ts";
 import { warmup as warmupSKaupat } from "./browser/s-kaupat.ts";
 import { getPage } from "./browser/session.ts";
+import { kReceiptsDir } from "./k-group/import.ts";
 import { accountLogger, logger } from "./logger.ts";
 import { reparseAfterUpdate } from "./store/reparse.ts";
 import { onMainAccount } from "./tools/accounts.ts";
@@ -43,7 +44,7 @@ const logoDataUri = `data:image/png;base64,${Buffer.from(await Bun.file(logoPath
 // Clients list the tools flat, so this is where the groups and the multi-tool
 // workflows are spelled out; the shopping-list chain in particular is easy to
 // miss from the individual descriptions.
-const INSTRUCTIONS = `Muona: Finnish grocery tools in four groups.
+const INSTRUCTIONS = `Muona: Finnish grocery tools in these groups.
 
 1. S-ostoslista — S-ryhmä's shopping list app (the user's own lists). Tools: get_shopping_lists, get_shopping_list, search_shopping_list_products, add_shopping_list_items, update_shopping_list_items, remove_shopping_list_items, create_shopping_list, delete_shopping_list, share_shopping_list, claim_shared_shopping_list, get_past_products, s_ostoslista_status.
    Adding a product: get_shopping_lists (list id + store.id) → search_shopping_list_products(storeId, query) → pick the result matching size and variant → add_shopping_list_items(listId, [{ ean, name, quantity }]) with that result's ean and name → read added / alreadyOnList / similarOnList in the result.
@@ -56,6 +57,13 @@ const INSTRUCTIONS = `Muona: Finnish grocery tools in four groups.
    Online orders from s-kaupat.fi that are still to be delivered: get_open_orders (same login). They are not in the receipts or the purchase history until delivered; never add them to those sums. Free delivery and pickup times there: get_delivery_slots (postal code or store; no login). Orders and times are only read: nothing is ordered, reserved, changed or cancelled.
 
 4. Lidl — receipts and Lidl Plus coupons, when the user has given Muona a Lidl login (lidl_session_status). The receipt and purchase history tools above cover S-ryhmä and Lidl together: \`chain\` says which shop (s-ryhma or lidl) and picks one. Without a Lidl login they give S-ryhmä only. Coupons: get_lidl_coupons, only to look at; the user activates one in Lidl's app at the shop. An error with lidl_login in it means the human must log in to www.lidl.fi again.`;
+
+function kInstructions(): string {
+	if (kReceiptsDir() === null) return "";
+	return `
+
+5. K-ryhmä — receipts the user shares from the K-Ruoka app as PDFs into a folder; Muona has no login there. The receipt and purchase history tools include them (\`chain\`: k-ryhma), read from the folder at each call. Only shared purchases are there, so never present their sum as everything bought at K-ryhmä.`;
+}
 
 function accountsInstructions(): string {
 	if (!hasSeveralAccounts()) return "";
@@ -72,7 +80,7 @@ function createServer(): McpServer {
 			version: "0.3.0",
 			icons: [{ src: logoDataUri, mimeType: "image/png", sizes: ["512x512"] }],
 		},
-		{ instructions: INSTRUCTIONS + accountsInstructions() },
+		{ instructions: INSTRUCTIONS + kInstructions() + accountsInstructions() },
 	);
 	registerSearchTool(server);
 	registerStoresTool(server);

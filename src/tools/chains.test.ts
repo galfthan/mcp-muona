@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -9,6 +9,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { forgetAccounts } from "../accounts.ts";
 import type { ReceiptChain } from "../chain.ts";
+import { importKReceipts } from "../k-group/import.ts";
+import { kReceiptText } from "../k-group/test-fakes.ts";
 import {
 	closeDb,
 	getReceipt,
@@ -17,6 +19,7 @@ import {
 	saveReceiptDetail,
 	upsertReceiptSummary,
 } from "../store/receipts-db.ts";
+import { reparseAfterUpdate } from "../store/reparse.ts";
 import { closeSettingsDb } from "../store/settings.ts";
 import { registerHistoryTools } from "./history.ts";
 import { registerPurchasedItemsTool } from "./purchased-items.ts";
@@ -122,4 +125,35 @@ test("the S-group's sync and parser leave Lidl receipts alone", () => {
 	const empty = { items: [], total: null, storeHeader: null, unparsedLines: [] };
 	expect(reparseStored(() => empty).reparsed).toBe(1);
 	expect(getReceipt("lidl-1")).toMatchObject({ parserOk: true, items: [{ name: "Banaani" }] });
+});
+
+test("K-ryhmä's receipts are in the history, deposits and discounts apart", async () => {
+	process.env.MUONA_K_RECEIPTS_DIR = dir;
+	try {
+		const file = join(dir, "Kuitti_K-1.pdf");
+		writeFileSync(file, kReceiptText({ date: "3.8.2026" }));
+		utimesSync(file, 1, 1);
+		await importKReceipts({ toText: (path) => Bun.file(path).text() });
+
+		expect(await call("get_purchased_items", { ...august, chain: "k-ryhma" })).toMatchObject({
+			purchasesTotal: 34.78,
+			productsTotal: 38.05,
+			otherLines: { deposit: { lines: 1, total: 0.15 }, discount: { lines: 1, total: -3.42 } },
+		});
+		expect(await call("purchase_history_stats", { chain: "k-ryhma" })).toMatchObject({
+			receiptCount: 1,
+			parserMismatchCount: 0,
+		});
+		expect(await call("search_purchases", { query: "lohi" })).toMatchObject({
+			items: [{ chain: "k-ryhma", quantity: 0.334, unit: "KG" }],
+		});
+
+		const id = "k-1234567-8-20260803-K003-M012345-6789";
+		const before = getReceipt(id)?.items;
+		expect(listReceiptsMissingDetail()).toEqual([]);
+		expect(reparseAfterUpdate()).toBe(true);
+		expect(getReceipt(id)).toMatchObject({ parserOk: true, items: before });
+	} finally {
+		delete process.env.MUONA_K_RECEIPTS_DIR;
+	}
 });

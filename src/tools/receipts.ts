@@ -15,7 +15,7 @@ import {
 	severalAccountsNote,
 } from "./accounts.ts";
 import { READ } from "./annotations.ts";
-import { listBothChains, readLidlReceipt } from "./chain-receipts.ts";
+import { isKReceiptId, listChains, readKReceipt, readLidlReceipt } from "./chain-receipts.ts";
 import { chainInput, ONLY_THIS_CHAIN } from "./chains.ts";
 import { ok, run } from "./tool-result.ts";
 
@@ -58,14 +58,16 @@ export function registerReceiptTools(server: McpServer): void {
 	server.registerTool(
 		"get_receipts",
 		{
-			title: "Receipts: list (S-Etukortti and Lidl)",
+			title: "Receipts: list (S-Etukortti, Lidl and K-ryhmä)",
 			annotations: READ,
 			description:
 				"List purchase receipts of the logged-in S-ryhmä member (S-Etukortti) and, with a Lidl " +
-				"login, of Lidl; `chain` says which. Returns receipt IDs, store names, timestamps and " +
+				"login, of Lidl, and those of K-ryhmä's receipts that the user has put in Muona's " +
+				"folder as PDFs (not all their purchases there); `chain` says which. " +
+				"Returns receipt IDs, store names, timestamps and " +
 				"totals. Defaults to the current calendar month. Use get_receipt for full line items. " +
 				"Requires an active session (see s_etukortti_session_status or lidl_session_status if " +
-				"this fails). When only one chain could be read, `problems` says which one is missing " +
+				"this fails). When some chain could not be read, `problems` says which one is missing " +
 				"and why: tell the user, since the list is then not complete." +
 				(hasSeveralAccounts()
 					? `${severalAccountsNote()} \`failedAccounts\` names an account whose receipts could ` +
@@ -84,7 +86,7 @@ export function registerReceiptTools(server: McpServer): void {
 			run("Error fetching receipts", async () => {
 				const defaults = currentMonthRange();
 				return ok(
-					await listBothChains({
+					await listChains({
 						startDate: startDate ?? defaults.startDate,
 						endDate: endDate ?? defaults.endDate,
 						account: account === undefined ? null : findAccount(account),
@@ -102,8 +104,8 @@ export function registerReceiptTools(server: McpServer): void {
 			title: "Receipts: one receipt",
 			annotations: READ,
 			description:
-				"Fetch one S-Etukortti or Lidl receipt by receiptId (from get_receipts). Returns the raw " +
-				"printed receipt text plus parsed line items (name, price, quantity, discounts).",
+				"Fetch one S-Etukortti, Lidl or K-ryhmä receipt by receiptId (from get_receipts). " +
+				"Returns the raw printed receipt text plus parsed line items (name, price, quantity, discounts).",
 			inputSchema: z.object({
 				receiptId: z
 					.string()
@@ -118,6 +120,7 @@ export function registerReceiptTools(server: McpServer): void {
 				if (isLidlReceiptId(receiptId)) {
 					return ok(await readLidlReceipt(receiptId, asked, fetchLidlReceipt));
 				}
+				if (isKReceiptId(receiptId)) return ok(await readKReceipt(receiptId));
 				const receipt = await readReceipt(receiptId, asked, sEtukortti.fetchReceipt);
 				return ok({ ...receipt, chain: S_GROUP_CHAIN });
 			}),

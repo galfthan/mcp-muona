@@ -18,6 +18,7 @@ import { configuredAccounts } from "./accounts.ts";
 import { SessionExpiredError } from "./browser/s-group/errors.ts";
 import { sGroupAccount } from "./browser/s-group/index.ts";
 import { formatHelsinkiDate, type HelsinkiDate } from "./date-range.ts";
+import { importKReceipts, type KImport, kImportProblem, kReceiptsDir } from "./k-group/import.ts";
 import { LidlLoginError } from "./lidl/errors.ts";
 import { hasLidlLogin } from "./lidl/session.ts";
 import { accountLogger, logger } from "./logger.ts";
@@ -301,7 +302,15 @@ export interface LidlAutoSyncStatus {
 	historyComplete: boolean;
 }
 
+export type KAutoImportStatus = Pick<
+	LidlAutoSyncStatus,
+	"lastRun" | "nextEligibleAt" | "nextRunInWindowAt"
+>;
+
 export interface AccountSyncStatus {
+	// The import of K-ryhmä's receipt files: the main account's, and only when
+	// their folder is set.
+	kRyhma?: KAutoImportStatus;
 	// Only when the account has a Lidl login.
 	lidl?: LidlAutoSyncStatus;
 	lastRun: AutoSyncLastRun | null;
@@ -327,8 +336,11 @@ interface AccountState {
 export type LidlSyncFn = (options: LidlSyncOptions) => Promise<LidlSyncSummary>;
 
 const lidlStates = new Map<string, Pick<AccountState, "lastRun" | "nextEligibleAt">>();
-const lidlStateOf = (account: string) =>
-	lidlStates.get(account) ?? { lastRun: null, nextEligibleAt: null };
+const NEVER_RUN = { lastRun: null, nextEligibleAt: null };
+let kState: Pick<AccountState, "lastRun" | "nextEligibleAt"> = NEVER_RUN;
+export type KImportFn = () => Promise<KImport | null>;
+
+const lidlStateOf = (account: string) => lidlStates.get(account) ?? NEVER_RUN;
 
 const accountStates = new Map<string, AccountState>();
 // One run at a time, whichever account it is for.
@@ -347,6 +359,7 @@ const TICK_INTERVAL_MS = 60_000;
 let timer: ReturnType<typeof setInterval> | null = null;
 let activeSyncFn: AutoSyncFn = syncReceipts;
 let activeLidlSyncFn: LidlSyncFn = syncLidlReceipts;
+let activeKImportFn: KImportFn = importKReceipts;
 let nowFn: () => Date = () => new Date();
 const storedReloginBlock = (account: string) => sGroupAccount(account).store.getReloginBlock();
 let reloginBlockFn: (account: string) => string | null = storedReloginBlock;
@@ -355,9 +368,37 @@ export async function runAutoSyncTick(): Promise<void> {
 	if (running) return;
 	const now = nowFn();
 	const config = getAutoSyncConfig();
+	// First, since it takes a moment and waits for nobody's login.
+	await kTick(now, config);
 	for (const { key } of configuredAccounts()) {
 		await accountTick(key, now, config);
 		await lidlTick(key, now, config);
+	}
+}
+
+async function kTick(now: Date, config: AutoSyncConfig): Promise<void> {
+	if (kReceiptsDir() === null) return;
+	const { nextEligibleAt } = kState;
+	if (!shouldRunNow(config, { running, nextEligibleAt }, now).run) return;
+	running = true;
+	try {
+		const result = await activeKImportFn();
+		if (result === null) return;
+		const { imported: count, unreadable } = result;
+		const error = kImportProblem(result);
+		kState = {
+			lastRun: {
+				at: now.toISOString(),
+				ok: result.error === null,
+				summariesUpserted: count,
+				detailsFetched: count,
+				detailErrors: unreadable.length,
+				...(error === null ? {} : { error }),
+			},
+			nextEligibleAt: computeNextEligibleAt(now, config.intervalMinutes).toISOString(),
+		};
+	} finally {
+		running = false;
 	}
 }
 
@@ -431,6 +472,7 @@ async function accountTick(account: string, now: Date, config: AutoSyncConfig): 
 export interface StartAutoSyncOptions {
 	syncFn?: AutoSyncFn;
 	lidlSyncFn?: LidlSyncFn;
+	kImportFn?: KImportFn;
 	now?: () => Date;
 	reloginBlock?: (account: string) => string | null;
 }
@@ -440,6 +482,7 @@ export interface StartAutoSyncOptions {
 export function startAutoSync(options: StartAutoSyncOptions = {}): void {
 	if (options.syncFn) activeSyncFn = options.syncFn;
 	if (options.lidlSyncFn) activeLidlSyncFn = options.lidlSyncFn;
+	if (options.kImportFn) activeKImportFn = options.kImportFn;
 	if (options.now) nowFn = options.now;
 	if (options.reloginBlock) reloginBlockFn = options.reloginBlock;
 	if (timer !== null) return;
@@ -457,9 +500,11 @@ export function resetAutoSyncRuntime(): void {
 	stopAutoSync();
 	accountStates.clear();
 	lidlStates.clear();
+	kState = NEVER_RUN;
 	running = false;
 	activeSyncFn = syncReceipts;
 	activeLidlSyncFn = syncLidlReceipts;
+	activeKImportFn = importKReceipts;
 	nowFn = () => new Date();
 	reloginBlockFn = storedReloginBlock;
 }
@@ -490,6 +535,14 @@ function lidlStatus(account: string, config: AutoSyncConfig, now: Date): LidlAut
 	};
 }
 
+function kStatus(config: AutoSyncConfig, now: Date): KAutoImportStatus {
+	const baseline = kState.nextEligibleAt ? new Date(kState.nextEligibleAt) : now;
+	return {
+		...kState,
+		nextRunInWindowAt: computeNextRunInWindowAt(baseline, config).toISOString(),
+	};
+}
+
 function accountStatus(account: string, config: AutoSyncConfig, now: Date): AccountSyncStatus {
 	const state = stateOf(account);
 	const baseline = state.nextEligibleAt ? new Date(state.nextEligibleAt) : now;
@@ -498,6 +551,9 @@ function accountStatus(account: string, config: AutoSyncConfig, now: Date): Acco
 		nextEligibleAt: state.nextEligibleAt,
 		nextRunInWindowAt: computeNextRunInWindowAt(baseline, config).toISOString(),
 		waitingForLogin: state.loginPause,
+		...(account === MAIN_ACCOUNT && kReceiptsDir() !== null
+			? { kRyhma: kStatus(config, now) }
+			: {}),
 		...(hasLidlLogin(account) ? { lidl: lidlStatus(account, config, now) } : {}),
 	};
 }

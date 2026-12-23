@@ -1,55 +1,80 @@
-// The receipts of both chains in one answer.
+// The receipts of every chain in one answer.
 
+import { MAIN_ACCOUNT } from "../account.ts";
 import { type Account, isConfiguredAccount } from "../accounts.ts";
 import type { ReceiptSummary } from "../browser/s-etukortti.ts";
-import { LIDL_CHAIN, type ReceiptChain, S_GROUP_CHAIN } from "../chain.ts";
+import { K_GROUP_CHAIN, LIDL_CHAIN, type ReceiptChain, S_GROUP_CHAIN } from "../chain.ts";
+import { importKReceipts, type KImport, kImportProblem } from "../k-group/import.ts";
 import type { fetchLidlReceipt } from "../lidl/receipts.ts";
-import { getReceipt } from "../store/receipts-db.ts";
+import { getReceipt, listStoredReceipts, type StoredReceipt } from "../store/receipts-db.ts";
 import { type ListReceiptsParams, listReceipts } from "./account-receipts.ts";
 import { accountField } from "./accounts.ts";
-import { accountsAtLidl, problemOf, problemsOf } from "./chains.ts";
+import { accountsAtLidl, kImportFor, problemOf, problemsOf } from "./chains.ts";
 
-export type ListBothParams = ListReceiptsParams & {
+export type ListChainsParams = ListReceiptsParams & {
 	only: ReceiptChain | undefined;
 	fetchLidlReceipts: ListReceiptsParams["fetchReceipts"];
+	importK?: typeof importKReceipts;
 };
 
-type Listed = Awaited<ReturnType<typeof listReceipts>>;
-type Part = { chain: ReceiptChain; listed: Listed | null; error: unknown };
+type Listed = Pick<
+	Awaited<ReturnType<typeof listReceipts>>,
+	"count" | "receipts" | "storedUnderOtherAccount" | "failedAccounts"
+>;
+// `problem`: something is missing though the chain could be read.
+type Part = {
+	chain: ReceiptChain;
+	listed: Listed | null;
+	error?: unknown;
+	problem?: string | null;
+};
 
 const startOf = ({ transactionStart }: ReceiptSummary) => Date.parse(transactionStart);
 
-// The S-group's answer as it has always been, with Lidl's receipts among them.
-// A chain that fails is a problem beside the other's receipts, and an error only
-// when nothing could be read. Without a Lidl login Lidl is not mentioned.
-export async function listBothChains({ only, fetchLidlReceipts, ...params }: ListBothParams) {
-	const atLidl = accountsAtLidl(params.account?.key, only);
+// These come only from files, so once imported the database has them all.
+async function listKReceipts(
+	{ startDate, endDate }: ListReceiptsParams,
+	importing: Promise<KImport | null>,
+): Promise<Part> {
+	const imported = await importing;
+	const rows = listStoredReceipts(startDate, endDate, MAIN_ACCOUNT, K_GROUP_CHAIN);
+	const problem = imported && kImportProblem(imported);
+	if (imported?.error && rows.length === 0) {
+		return { chain: K_GROUP_CHAIN, listed: null, error: new Error(imported.error) };
+	}
+	const receipts = rows.map((row) => ({ ...row, ...accountField(MAIN_ACCOUNT) }));
+	return { chain: K_GROUP_CHAIN, listed: { count: rows.length, receipts }, problem };
+}
+
+// The S-group's answer as it has always been, with the other chains' receipts
+// among them. A chain that fails is a problem beside the others' receipts, and an
+// error only when nothing could be read. One that is not set up is not mentioned.
+export async function listChains(params: ListChainsParams) {
+	const { only, fetchLidlReceipts, importK, ...asked } = params;
+	const wants = (chain: ReceiptChain) => only === undefined || only === chain;
+	const atLidl = wants(LIDL_CHAIN) ? accountsAtLidl(asked.account?.key, only) : [];
+	const importing = kImportFor(asked.account?.key, only, importK);
 	const part = (chain: ReceiptChain, listing: Promise<Listed>): Promise<Part> =>
 		listing.then(
-			(listed) => ({ chain, listed, error: null }),
+			(listed) => ({ chain, listed }),
 			(error: unknown) => ({ chain, listed: null, error }),
 		);
+	const lidl = () =>
+		listReceipts({ ...asked, chain: LIDL_CHAIN, asked: atLidl, fetchReceipts: fetchLidlReceipts });
 	const parts = await Promise.all([
-		...(only === LIDL_CHAIN ? [] : [part(S_GROUP_CHAIN, listReceipts(params))]),
-		...(only === S_GROUP_CHAIN
-			? []
-			: [
-					part(
-						LIDL_CHAIN,
-						listReceipts({
-							...params,
-							chain: LIDL_CHAIN,
-							asked: atLidl,
-							fetchReceipts: fetchLidlReceipts,
-						}),
-					),
-				]),
+		...(wants(S_GROUP_CHAIN) ? [part(S_GROUP_CHAIN, listReceipts(asked))] : []),
+		...(wants(LIDL_CHAIN) ? [part(LIDL_CHAIN, lidl())] : []),
+		...(importing ? [listKReceipts(asked, importing())] : []),
 	]);
-	const read = parts.flatMap(({ chain, listed }) => (listed ? [{ chain, listed }] : []));
+	const read = parts.flatMap(({ chain, listed, problem }) =>
+		listed ? [{ chain, listed, problem }] : [],
+	);
 	const failed = parts.filter(({ listed }) => listed === null);
 	// Lidl without a login has nothing to say, so it does not soften the failure.
+	const hasOthers = atLidl.length > 0 || importing !== null;
+	const readable = read.filter(({ chain }) => chain !== LIDL_CHAIN || atLidl.length > 0);
 	const [first] = failed;
-	if (first && (read.length === 0 || atLidl.length === 0)) {
+	if (first && readable.length === 0) {
 		if (failed.length === 1) throw first.error;
 		throw new Error(
 			failed.flatMap(({ chain, error }) => problemsOf(chain, error).map((p) => p.error)).join(" "),
@@ -66,7 +91,10 @@ export async function listBothChains({ only, fetchLidlReceipts, ...params }: Lis
 	const sGroup = read.find(({ chain }) => chain === S_GROUP_CHAIN)?.listed;
 	const problems = [
 		...failed.flatMap(({ chain, error }) => problemsOf(chain, error)),
-		...read.flatMap(({ chain, listed }) => (listed.failedAccounts ?? []).map(problemOf(chain))),
+		...read.flatMap(({ chain, listed, problem }) => [
+			...(listed.failedAccounts ?? []).map(problemOf(chain)),
+			...(problem ? problemsOf(chain, problem) : []),
+		]),
 	];
 	return {
 		startDate: params.startDate,
@@ -75,8 +103,33 @@ export async function listBothChains({ only, fetchLidlReceipts, ...params }: Lis
 		receipts,
 		...(others > 0 ? { storedUnderOtherAccount: others } : {}),
 		...(sGroup?.failedAccounts ? { failedAccounts: sGroup.failedAccounts } : {}),
-		...(atLidl.length > 0 && problems.length > 0 ? { problems } : {}),
+		...(hasOthers && problems.length > 0 ? { problems } : {}),
 	};
+}
+
+const describeStored = (stored: StoredReceipt) => ({
+	receiptId: stored.receiptId,
+	chain: stored.chain,
+	...accountField(stored.account),
+	store: stored.placeOfBusinessName,
+	transactionStart: stored.transactionStart,
+	totalAmount: stored.totalAmount,
+	items: stored.items,
+	parsedTotal: stored.parsedTotal,
+	rawText: stored.rawText,
+});
+
+export const isKReceiptId = (receiptId: string): boolean => receiptId.startsWith("k-");
+
+export async function readKReceipt(receiptId: string, importK = importKReceipts) {
+	const imported = await importK();
+	const stored = getReceipt(receiptId);
+	if (stored) return describeStored(stored);
+	const problem = imported && kImportProblem(imported);
+	throw new Error(
+		`No K-ryhmä receipt ${receiptId} is stored. They come only from the PDF files the user puts ` +
+			`in the folder MUONA_K_RECEIPTS_DIR names.${problem ? ` ${problem}` : ""}`,
+	);
 }
 
 export type FetchLidlReceipt = typeof fetchLidlReceipt;
@@ -88,19 +141,7 @@ export async function readLidlReceipt(
 	fetchReceipt: FetchLidlReceipt,
 ) {
 	const stored = getReceipt(receiptId);
-	if (stored?.rawText) {
-		return {
-			receiptId,
-			chain: LIDL_CHAIN,
-			...accountField(stored.account),
-			store: stored.placeOfBusinessName,
-			transactionStart: stored.transactionStart,
-			totalAmount: stored.totalAmount,
-			items: stored.items,
-			parsedTotal: stored.parsedTotal,
-			rawText: stored.rawText,
-		};
-	}
+	if (stored?.rawText) return describeStored(stored);
 	const owner = stored && isConfiguredAccount(stored.account) ? stored.account : undefined;
 	const candidates = accountsAtLidl(account?.key ?? owner, LIDL_CHAIN);
 	const errors: { account: Account; error: unknown }[] = [];

@@ -67,7 +67,8 @@ export function registerAutoSyncTools(server: McpServer): void {
 				"resumes by itself after that login. See also s_etukortti_session_status for a " +
 				"broader health check. With a Lidl login, `lidl` has the state of Lidl's sync, which " +
 				"runs by the same schedule on its own; its `historyComplete` is false while the first " +
-				"runs still work through older receipts." +
+				"runs still work through older receipts. `kRyhma` is there when a folder of K-ryhmä's " +
+				"receipt PDFs is set up: the last look into it." +
 				(hasSeveralAccounts()
 					? " `accounts` has every account's own state; the other fields are the main account's."
 					: ""),

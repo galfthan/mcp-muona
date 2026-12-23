@@ -590,3 +590,38 @@ describe("auto-sync with a Lidl login", () => {
 		});
 	});
 });
+
+test("auto-sync looks into K-ryhmä's folder by the same schedule, when there is one", async () => {
+	let clock = new Date("2026-11-01T08:00:00.000Z");
+	let looks = 0;
+	startAutoSync({
+		now: () => clock,
+		reloginBlock: () => null,
+		syncFn: async () => {
+			throw new Error("down");
+		},
+		kImportFn: async () => {
+			looks += 1;
+			const unreadable = [{ file: "Kuitti_K-1.pdf", error: "x" }];
+			return { imported: 2, parserMismatches: [], unreadable, error: null };
+		},
+	});
+	await runAutoSyncTick();
+	expect(looks).toBe(0);
+	expect(getAutoSyncStatus()).not.toHaveProperty("kRyhma");
+
+	process.env.MUONA_K_RECEIPTS_DIR = tmpdir();
+	try {
+		await runAutoSyncTick();
+		await runAutoSyncTick();
+		expect(looks).toBe(1);
+		expect(getAutoSyncStatus()).toMatchObject({
+			kRyhma: { lastRun: { ok: true, detailsFetched: 2, detailErrors: 1 } },
+		});
+		clock = new Date(clock.getTime() + 2 * 3_600_000);
+		await runAutoSyncTick();
+		expect(looks).toBe(2);
+	} finally {
+		delete process.env.MUONA_K_RECEIPTS_DIR;
+	}
+});

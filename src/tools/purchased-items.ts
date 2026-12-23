@@ -3,6 +3,7 @@ import * as z from "zod/v4";
 import { hasSeveralAccounts } from "../accounts.ts";
 import { S_GROUP_CHAIN } from "../chain.ts";
 import { helsinkiTodayDate, shiftDate } from "../date-range.ts";
+import { importKReceipts } from "../k-group/import.ts";
 import {
 	type PurchasedLine,
 	type PurchasesInPeriod,
@@ -41,7 +42,8 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 				"Everything bought between two dates in one call, from the local purchase history (no " +
 				"network or login). Use this, not get_receipt one by one, for what is bought weekly or " +
 				"rarely and for totals per product; search_purchases finds a product by name. Covers " +
-				"S-ryhmä and Lidl; once Lidl purchases are stored, each row's `chain` says which.\n" +
+				"S-ryhmä, Lidl and K-ryhmä; once the others' purchases are stored, each row's `chain` " +
+				"says which.\n" +
 				"`view: products` (default) has one row per product, most often bought first: `times` = " +
 				"purchases it was in, `weeks` = different weeks (Mon-Sun) it was bought in, to compare " +
 				"with `weeksInPeriod`, `quantities` per unit (KPL = pieces), `total` in euros, first and " +
@@ -95,6 +97,7 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 					);
 				}
 				const only = findStoredAccount(account);
+				await importKReceipts();
 				const found = readPurchases({ startDate, endDate, account: only, chain });
 				const table = view === "lines" ? lineTable(found.lines) : productTable(found.lines);
 				return okCompact({

@@ -1,7 +1,7 @@
 // CLI wrapper around syncAccounts (see `bun run sync`). Fetches every account's
 // receipt summaries and details from the S-Etukortti API into the local database
 // (see src/store/receipts-db.ts), then the new Lidl receipts of those with a
-// Lidl login, and prints a human-readable summary.
+// Lidl login and the files in the folder of K-ryhmä's receipts, and prints a human-readable summary.
 //
 // Usage: bun run scripts/sync-receipts.ts [--start YYYY-MM-DD] [--end YYYY-MM-DD]
 // Without dates: from the day before the last successfully synced day through
@@ -10,6 +10,7 @@
 
 import { type Account, configuredAccounts } from "../src/accounts.ts";
 import { defaultSyncRange, helsinkiTodayDate } from "../src/date-range.ts";
+import { importKReceipts, kImportProblem } from "../src/k-group/import.ts";
 import { hasLidlLogin } from "../src/lidl/session.ts";
 import { logger } from "../src/logger.ts";
 import { syncLidlAccounts } from "../src/store/lidl-sync.ts";
@@ -43,6 +44,15 @@ function report(summary: Omit<SyncSummary, "months">): void {
 	}
 	say(`Errors: ${summary.errors.length}`);
 	for (const err of summary.errors) say(`  - ${err.receiptId}: ${err.message}`);
+}
+
+async function importK(): Promise<boolean> {
+	const result = await importKReceipts();
+	if (result === null) return true;
+	say(`== K-ryhmä\nNew files imported: ${result.imported}`);
+	const problem = kImportProblem(result);
+	if (problem !== null) say(problem);
+	return problem === null && result.parserMismatches.length === 0;
 }
 
 // First, since the S-group's sync ends the run when no account can be read.
@@ -82,7 +92,8 @@ async function main(): Promise<void> {
 	}
 
 	logger.info({ ranges: [...ranges] }, "Starting receipt sync");
-	let clean = await syncLidl(accounts);
+	const kClean = await importK();
+	let clean = (await syncLidl(accounts)) && kClean;
 	const results = await syncAccounts({
 		accounts,
 		optionsFor(key) {
