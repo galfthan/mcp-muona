@@ -7,7 +7,7 @@ import { type Logger, logger as rootLogger } from "../../logger.ts";
 import { SessionExpiredError } from "./errors.ts";
 import type { Clock } from "./ports.ts";
 
-export type LeaseHolder = "human_login" | "silent_relogin" | "ostoslista";
+export type LeaseHolder = "human_login" | "silent_relogin" | "ostoslista" | "skaupat";
 
 export type LeaseReport = { exclusive: LeaseHolder | null; shared: number };
 

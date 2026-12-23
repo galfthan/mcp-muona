@@ -68,6 +68,11 @@ export interface Clock {
 	after(ms: number, fn: () => Promise<void> | void): Cancel;
 }
 
+// Where a callback flow ended up. For a web app (see WebAppLogin) the login is
+// not in the URL but in `stored`: the page's own localStorage value, absent
+// when the page came back without a login. A secret either way: never logged.
+export type CallbackLanding = { kind: "callback"; url: string; stored?: string };
+
 // What the identity provider shows after a step, read off the login page by
 // the adapter. Every selector, DOM heuristic and wait stays in the adapter;
 // the core only decides what each screen means for the login phase.
@@ -78,7 +83,7 @@ export type IdpScreen =
 	| { kind: "returned_to_app"; viaIdp?: boolean }
 	// Back on another service's callback: a callback flow that stopped at a
 	// human step was handed over, and the human finished it at the IdP.
-	| { kind: "callback"; url: string }
+	| CallbackLanding
 	| { kind: "email_form" }
 	| { kind: "otp" }
 	| { kind: "captcha"; imageBase64: string }
@@ -90,27 +95,43 @@ export type IdpScreen =
 export type HumanStepScreen = Extract<IdpScreen, { kind: "otp" | "captcha" | "strong_auth" }>;
 
 export type StrongAuthProgress =
-	| { kind: "returned_to_app" }
-	| { kind: "callback"; url: string }
-	| { kind: "pending"; pageInfo: string };
+	{ kind: "returned_to_app" } | CallbackLanding | { kind: "pending"; pageInfo: string };
 
-// Another S-group service's OIDC login through the same IdP (S-ostoslista).
+// A service whose own web page starts the login and keeps the resulting tokens
+// in localStorage (S-kaupat). Its callback URL is only good for that page, so
+// the page has to finish the login itself and the tokens are read from it.
+export type WebAppLogin = {
+	// Exact text of the button inside <main> that starts the login.
+	button: string;
+	// CSS selectors of elements that cover the page (cookie banner); removed
+	// from the page before the click, which accepts and rejects nothing.
+	overlays: readonly string[];
+	// The localStorage key. Cleared once before the flow, so a stale login can
+	// neither hide the button nor pass for the new one.
+	storageKey: string;
+	isLoggedIn(stored: string): boolean;
+};
+
+// Another S-group service's OIDC login through the same IdP (S-ostoslista,
+// S-kaupat).
 // isCallback picks the final redirect back to that service; what it carries
 // is the service's business, so the URL is handed back unparsed.
 export type CallbackFlowTarget = {
 	startUrl: string;
+	// With webApp: is this one of the app's own pages?
 	isCallback(url: string): boolean;
+	webApp?: WebAppLogin;
 	// A flow that stopped at a human step is handed over to the human login,
 	// so the one-time code already mailed is not wasted. When the human
 	// finishes, the callback is delivered here: the caller that started the
 	// flow got needs_human long ago.
-	exchangeCallback(url: string): Promise<CallbackExchange>;
+	exchangeCallback(url: string, stored?: string): Promise<CallbackExchange>;
 };
 
 export type CallbackExchange = { ok: true } | { ok: false; detail: string };
 
 export type CallbackFlowObservation =
-	| { kind: "callback"; url: string }
+	| CallbackLanding
 	// The IdP wants a one-time code, captcha or strong auth; the page stays on
 	// it until close(). Still on the IdP after the email with no recognised
 	// screen is a failed unexpected_idp_page, never a human step.

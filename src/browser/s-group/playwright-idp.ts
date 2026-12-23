@@ -9,10 +9,12 @@ import { ORIGIN } from "./playwright.ts";
 import type {
 	CallbackFlowObservation,
 	CallbackFlowTarget,
+	CallbackLanding,
 	HumanStepScreen,
 	IdpDriver,
 	IdpScreen,
 	StrongAuthProgress,
+	WebAppLogin,
 } from "./ports.ts";
 import { redactSessionTokens } from "./redact.ts";
 
@@ -29,37 +31,89 @@ const CALLBACK_FLOW_TIMEOUT = 45_000;
 // A logged-out IdP still serves its login form; give the SSO redirect chain
 // this long to move past it before concluding no SSO session exists.
 const IDP_SETTLE_MS = 10_000;
+// A web app that got the browser back needs a moment to store its login; one
+// that shows none after this long did not get it.
+const WEB_APP_SETTLE_MS = 20_000;
+const LOGIN_BUTTON_CLICKS = 6;
+// A click that works sends its navigation request at once.
+const LOGIN_BUTTON_CLICK_WAIT_MS = 3_000;
 
-// The login pages that belong to a callback flow, each with the final callback
-// hop it has seen, if any. Read off requests, because the hop may redirect on to
-// the app's custom scheme and never show up as the page URL. By page, so that
-// what one account's flow has seen can never answer for another account's page.
-const callbackLandings = new WeakMap<Page, { url: string | null }>();
+// What a callback flow's page has been seen doing.
+type FlowPage = {
+	target: CallbackFlowTarget;
+	// The final callback hop, if any. Read off requests, because the hop may
+	// redirect on to the app's custom scheme and never show up as the page URL.
+	url: string | null;
+	// Web apps only: the login button took the page to another site, and since
+	// when it has been back.
+	leftApp: boolean;
+	backSince: number | null;
+	logger: Logger;
+};
+
+// The login pages that belong to a callback flow. By page, so that what one
+// account's flow has seen can never answer for another account's page.
+const flowPages = new WeakMap<Page, FlowPage>();
 
 function onApp(page: Page): boolean {
 	return new URL(page.url()).hostname === "s-etukortti.fi";
 }
 
-type Landing = { kind: "returned_to_app" } | { kind: "callback"; url: string };
+type Landing = { kind: "returned_to_app" } | CallbackLanding;
+
+async function readStored(page: Page, web: WebAppLogin): Promise<string | null> {
+	// Throws while the page navigates; the next poll reads it.
+	const value: unknown = await page
+		.evaluate(`localStorage.getItem(${JSON.stringify(web.storageKey)})`)
+		.catch(() => null);
+	return typeof value === "string" ? value : null;
+}
+
+async function callbackLanded(page: Page, flow: FlowPage): Promise<CallbackLanding | null> {
+	const { target } = flow;
+	if (!target.webApp) return flow.url ? { kind: "callback", url: flow.url } : null;
+	if (!flow.leftApp || page.isClosed() || !target.isCallback(page.url())) {
+		flow.backSince = null;
+		return null;
+	}
+	flow.backSince ??= Date.now();
+	const url = page.url();
+	const stored = await readStored(page, target.webApp);
+	if (stored !== null && target.webApp.isLoggedIn(stored)) return { kind: "callback", url, stored };
+	if (Date.now() - flow.backSince < WEB_APP_SETTLE_MS) return null;
+	flow.logger.warn("Callback flow: the web app came back without a login");
+	return { kind: "callback", url };
+}
 
 // Where the IdP let the login through to: a callback flow's own callback, or
 // s-etukortti.fi for the S-Etukortti login.
-function landed(page: Page): Landing | null {
-	const callback = callbackLandings.get(page);
-	if (callback) return callback.url ? { kind: "callback", url: callback.url } : null;
+async function landed(page: Page): Promise<Landing | null> {
+	const flow = flowPages.get(page);
+	if (flow) return callbackLanded(page, flow);
 	return onApp(page) ? { kind: "returned_to_app" } : null;
 }
 
 async function waitForLanding(page: Page, timeoutMs: number): Promise<Landing | null> {
 	const deadline = Date.now() + timeoutMs;
 	for (;;) {
-		const landing = landed(page);
-		if (landing || page.isClosed() || Date.now() >= deadline) return landing;
+		const landing = await landed(page);
+		if (landing || page.isClosed()) return landing;
+		// A web app that is back gets its settle time even past the deadline:
+		// its pages show personal data, so no caller may snapshot them.
+		if (Date.now() >= deadline && !flowPages.get(page)?.backSince) return null;
 		await page.waitForTimeout(500).catch(() => {});
 	}
 }
 
+// A web app's own pages show the user's orders and name, which no snapshot may
+// carry into a tool result.
+function backOnWebApp(page: Page): boolean {
+	const flow = flowPages.get(page);
+	return flow?.leftApp === true && flow.target.isCallback(page.url());
+}
+
 async function mainSnapshot(page: Page): Promise<string> {
+	if (backOnWebApp(page)) return "(back on the service's own page)";
 	const snapshot = await page
 		.locator("main")
 		.ariaSnapshot()
@@ -68,6 +122,7 @@ async function mainSnapshot(page: Page): Promise<string> {
 }
 
 async function bodySnapshot(page: Page): Promise<string> {
+	if (backOnWebApp(page)) return "(back on the service's own page)";
 	const snapshot = await page
 		.locator("body")
 		.ariaSnapshot()
@@ -132,7 +187,8 @@ async function detectStrongAuth(
 // logins rely on, so it is checked first.
 async function classify(page: Page): Promise<IdpScreen> {
 	await page.waitForTimeout(4_000);
-	const landing = landed(page);
+	// 0: one look, except that a web app that is just back gets to settle.
+	const landing = await waitForLanding(page, 0);
 	if (landing) return landing;
 
 	const emailBox = page.getByRole("textbox", { name: "Sähköpostiosoite" });
@@ -203,6 +259,62 @@ async function fillAndSubmitEmail(page: Page, email: string): Promise<void> {
 	await page.getByRole("button", { name: "Jatka" }).click();
 }
 
+// Clears the stored login once per tab, before any of the app's code runs. The
+// marker lives in sessionStorage because the script runs again on every page
+// of the flow, also on the one that has just stored the new login.
+export function clearStoredLoginScript(origin: string, storageKey: string): string {
+	const marker = JSON.stringify("muona-login-cleared");
+	return (
+		`if (location.origin === ${JSON.stringify(origin)} && !sessionStorage.getItem(${marker})) {` +
+		`localStorage.removeItem(${JSON.stringify(storageKey)}); sessionStorage.setItem(${marker}, "1"); }`
+	);
+}
+
+// Opens the web app and clicks its login button. False when no click took the
+// page anywhere (the button is server-rendered and dead until the app's code
+// has loaded, hence more than one try).
+async function startWebAppLogin(page: Page, flow: FlowPage, web: WebAppLogin): Promise<boolean> {
+	const { startUrl } = flow.target;
+	const origin = new URL(startUrl).origin;
+	// Requests, not page URLs: with a live SSO session the hops to the IdP and
+	// back are redirects that never commit a page.
+	page.on("request", (request) => {
+		if (flow.leftApp || !request.isNavigationRequest()) return;
+		if (request.frame() !== page.mainFrame()) return;
+		if (new URL(request.url()).origin !== origin) flow.leftApp = true;
+	});
+	await page.addInitScript(clearStoredLoginScript(origin, web.storageKey));
+	await page.goto(startUrl, { waitUntil: "domcontentloaded", timeout: CALLBACK_FLOW_TIMEOUT });
+	const button = page
+		.locator("main")
+		.getByRole("button", { name: web.button, exact: true })
+		.first();
+	const shown = await button.waitFor({ state: "visible", timeout: 20_000 }).then(
+		() => true,
+		() => false,
+	);
+	if (!shown) {
+		flow.logger.warn("Callback flow: the web app shows no login button");
+		return false;
+	}
+	for (let click = 1; click <= LOGIN_BUTTON_CLICKS; click++) {
+		await page
+			.evaluate(
+				`document.querySelectorAll(${JSON.stringify(web.overlays.join(","))}).forEach((e) => e.remove())`,
+			)
+			.catch(() => {});
+		await button.click({ timeout: 5_000 }).catch(() => {});
+		const until = Date.now() + LOGIN_BUTTON_CLICK_WAIT_MS;
+		while (!flow.leftApp && Date.now() < until) await page.waitForTimeout(250);
+		flow.logger.info(
+			{ click, started: flow.leftApp },
+			"Callback flow: web app login button clicked",
+		);
+		if (flow.leftApp) return true;
+	}
+	return false;
+}
+
 async function runCallbackFlow(
 	page: Page,
 	target: CallbackFlowTarget,
@@ -210,35 +322,47 @@ async function runCallbackFlow(
 	logger: Logger,
 ): Promise<CallbackFlowObservation> {
 	const startOrigin = new URL(target.startUrl).origin;
-	// Held in an object: TS can't see the event handler's assignment and would
-	// narrow a plain `let` to null for the rest of the function. Shared with
-	// the steps, which finish this page if it is handed over to a human.
-	const captured: { url: string | null } = { url: null };
-	callbackLandings.set(page, captured);
-	page.on("request", (request) => {
-		const url = request.url();
-		if (!url.startsWith(`${startOrigin}/callback`)) return;
-		const isFinal = target.isCallback(url);
-		// Parameter names only: the code/nonce values are login secrets.
-		logger.info(
-			{ params: [...new URL(url).searchParams.keys()], final: isFinal },
-			"Callback flow: callback hop",
-		);
-		if (isFinal && !captured.url) captured.url = url;
-	});
-
-	await page
-		.goto(target.startUrl, { waitUntil: "domcontentloaded", timeout: CALLBACK_FLOW_TIMEOUT })
-		.catch((err) => {
-			// The final hop may try to leave for the app's custom scheme; the
-			// callback has already been captured by then.
-			if (!captured.url) throw err;
+	// Held in an object shared with the steps, which finish this page if it is
+	// handed over to a human.
+	const flow: FlowPage = { target, url: null, leftApp: false, backSince: null, logger };
+	flowPages.set(page, flow);
+	if (target.webApp) {
+		if (!(await startWebAppLogin(page, flow, target.webApp))) {
+			return {
+				kind: "failed",
+				reason: "timeout",
+				detail: `The login button on ${where(page)} did not start a login.`,
+			};
+		}
+	} else {
+		page.on("request", (request) => {
+			const url = request.url();
+			if (!url.startsWith(`${startOrigin}/callback`)) return;
+			const isFinal = target.isCallback(url);
+			// Parameter names only: the code/nonce values are login secrets.
+			logger.info(
+				{ params: [...new URL(url).searchParams.keys()], final: isFinal },
+				"Callback flow: callback hop",
+			);
+			if (isFinal && !flow.url) flow.url = url;
 		});
+
+		await page
+			.goto(target.startUrl, { waitUntil: "domcontentloaded", timeout: CALLBACK_FLOW_TIMEOUT })
+			.catch((err) => {
+				// The final hop may try to leave for the app's custom scheme; the
+				// callback has already been captured by then.
+				if (!flow.url) throw err;
+			});
+	}
 
 	const deadline = Date.now() + CALLBACK_FLOW_TIMEOUT;
 	let onIdpSince: number | null = null;
 	let emailSubmitted = false;
-	while (!captured.url && Date.now() < deadline) {
+	for (;;) {
+		const landing = await callbackLanded(page, flow);
+		if (landing) return landing;
+		if (Date.now() >= deadline) break;
 		const onIdp = new URL(page.url()).hostname.endsWith(IDP_HOST);
 		if (!onIdp) {
 			onIdpSince = null;
@@ -288,7 +412,6 @@ async function runCallbackFlow(
 		await page.waitForTimeout(500);
 	}
 
-	if (captured.url) return { kind: "callback", url: captured.url };
 	return {
 		kind: "failed",
 		reason: "timeout",
@@ -332,7 +455,7 @@ export function createPlaywrightIdpDriver(
 		const page = loginPage;
 		loginPage = null;
 		if (!page) return;
-		callbackLandings.delete(page);
+		flowPages.delete(page);
 		await page.close().catch(() => {});
 	}
 

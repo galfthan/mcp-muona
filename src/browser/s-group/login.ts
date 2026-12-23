@@ -12,6 +12,7 @@ import type { IdpLease, LeaseHolder } from "./lease.ts";
 import {
 	type CallbackExchange,
 	type CallbackFlowTarget,
+	type CallbackLanding,
 	type Cancel,
 	type Clock,
 	type HumanStepScreen,
@@ -342,7 +343,7 @@ export function createLoginFlow(deps: LoginFlowDeps): LoginFlow {
 	// the revived SSO); the service that started the flow gets its callback.
 	async function landOnCallback(
 		id: number,
-		url: string,
+		{ url, stored }: CallbackLanding,
 		target: CallbackFlowTarget,
 	): Promise<void> {
 		if (id !== state.id) return;
@@ -354,7 +355,7 @@ export function createLoginFlow(deps: LoginFlowDeps): LoginFlow {
 		await settleLanding(id, async () => {
 			let result: CallbackExchange;
 			try {
-				result = await target.exchangeCallback(url);
+				result = await target.exchangeCallback(url, stored);
 			} catch (err) {
 				result = { ok: false, detail: err instanceof Error ? err.message : String(err) };
 			}
@@ -422,7 +423,7 @@ export function createLoginFlow(deps: LoginFlowDeps): LoginFlow {
 					await terminate(id, "The login landed on another service's callback.");
 					return;
 				}
-				await landOnCallback(id, screen.url, state.callback);
+				await landOnCallback(id, screen, state.callback);
 				return;
 			case "otp":
 			case "captcha":
@@ -615,7 +616,7 @@ export function createLoginFlow(deps: LoginFlowDeps): LoginFlow {
 
 	async function silentLogin(email: string): Promise<SilentLoginResult> {
 		const release = await lease.acquireExclusive("silent_relogin");
-		// A silent flow we queued behind (S-ostoslista) may have just stopped at
+		// A silent flow we queued behind (S-ostoslista, S-kaupat) may have just stopped at
 		// a human step; driving the IdP now would mail a second one-time code.
 		const blocked = store.getReloginBlock();
 		if (blocked) {

@@ -20,7 +20,7 @@ export { RELOGIN_COOLDOWN_MS, remainingMinutes } from "./gate.ts";
 export type { LeaseHolder, LeaseReport } from "./lease.ts";
 export type { LoginState, LoginSteps, StartOptions } from "./login.ts";
 export { ORIGIN } from "./playwright.ts";
-export type { CallbackFlowTarget, LoginPhase } from "./ports.ts";
+export type { CallbackExchange, CallbackFlowTarget, LoginPhase } from "./ports.ts";
 export type {
 	AutoReloginInfo,
 	KeepaliveInfo,
