@@ -7,13 +7,13 @@ import {
 	cents,
 	discountLine,
 	type ParsedReceipt,
-	QUANTITY_LINE,
 	type ReceiptItem,
+	readQuantity,
 } from "../receipt-text.ts";
 
 // Raise this with every change that makes a receipt parse differently: stored
 // ones are then parsed again, and files that were no receipts are tried again.
-export const K_PARSER_VERSION = 1;
+export const K_PARSER_VERSION = 2;
 
 export type KReceipt = {
 	// The same however many times the receipt is shared.
@@ -117,11 +117,11 @@ function parseArticles(lines: string[], items: ReceiptItem[]): string[] {
 
 	for (const line of lines) {
 		if (line === "" || SEPARATOR.test(line)) continue;
-		const quantity = QUANTITY_LINE.exec(line);
-		if (quantity?.[1] && quantity[2] && quantity[3] && article) {
-			article.quantity = Number(quantity[1].replace(",", "."));
-			article.unit = quantity[2].toUpperCase();
-			article.unitPrice = Number(quantity[3].replace(",", "."));
+		const printed = readQuantity(line);
+		if (printed && printed.total === undefined && article) {
+			article.quantity = printed.quantity;
+			article.unit = printed.unit;
+			article.unitPrice = printed.unitPrice;
 			continue;
 		}
 		const priced = readPriced(line);

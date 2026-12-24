@@ -243,6 +243,38 @@ describe("parseReceiptText edge cases", () => {
 	});
 });
 
+test("a receipt in Swedish: pieces, weight, deposit and campaign", () => {
+	const parsed = parseReceiptText(
+		[
+			"TESTHANDELSLAGET 0000000-0",
+			"------------------------------------------",
+			"*TESTBRÖD                             3,00 *",
+			"  2 ST.             1,50 €/ST.",
+			"*TESTÄPPLE                            1,00 *",
+			"  0,500 KG          2,00 €/KG",
+			"*TESTOST                              4,00 *",
+			"  KAMPANJ                   -1,00",
+			"*PANT 0,15 EUR BURK                   0,30 *",
+			"  2 ST              0,15 €/ST",
+			"------------------------------------------",
+			"TOTALT                               8,30",
+		].join("\n"),
+	);
+	expect(parsed.items).toEqual([
+		{ name: "TESTBRÖD", total: 3, quantity: 2, unit: "KPL", unitPrice: 1.5, notes: [] },
+		{ name: "TESTÄPPLE", total: 1, quantity: 0.5, unit: "KG", unitPrice: 2, notes: [] },
+		{ name: "TESTOST", total: 4, discount: -1, notes: ["KAMPANJ"] },
+		{
+			name: "PANT 0,15 EUR BURK",
+			total: 0.3,
+			quantity: 2,
+			unit: "KPL",
+			unitPrice: 0.15,
+			notes: [],
+		},
+	]);
+});
+
 describe("parseReceiptText totals", () => {
 	test("a starred total ends the items, and the VAT table's total row is not the total", () => {
 		const parsed = parseReceiptText(

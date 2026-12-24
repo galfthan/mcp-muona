@@ -41,27 +41,39 @@ function parseAmount(text: string): number {
 // Amounts use a comma decimal on newer receipts ("1,56") and a dot on older
 // ones (pre-2023, "15.39"); unit prices are marked "€/KG" or the older "EUR/KG".
 const AMT = "\\d+[.,]\\d{2}";
-const UNIT = "KG|L|KPL|KWH";
+const UNIT = "KG|L|KPL|KWH|ST\\.?";
 const PER = "(?:€|EUR)";
 // e.g. "*BANAANI CHIQUITA    1,56 *", "LIBERO UP&GO 6 MEGA   15.39" or
 // fuel-pump "1 BE 95 E10  30,00  2,000      60,00 EUR"
 const ITEM_LINE = new RegExp(`^\\*?(\\S.*?)\\s{2,}(-?${AMT})(?:\\s*EUR)?\\s*\\*?\\s*$`);
-// e.g. "  0,784 KG   1,99 €/KG", "  10,000 KWH 0,35 €/KWH" or old
-// "     2 KPL       1.15 EUR/KPL" (integer quantity, dot decimals, EUR/)
-export const QUANTITY_LINE = new RegExp(
-	`^\\s+(\\d+(?:[.,]\\d+)?)\\s*(${UNIT})\\s+(${AMT})\\s*${PER}\\/(${UNIT})\\s*$`,
+// e.g. "  0,784 KG   1,99 €/KG", "  10,000 KWH 0,35 €/KWH", "  2 ST.  1,50 €/ST."
+// in Swedish or old "     2 KPL       1.15 EUR/KPL" (integer quantity, dot decimals,
+// EUR/). Inside TASAERÄ blocks the line's sum follows: "2 KPL  1,99 €/KPL  3,98".
+const QUANTITY_LINE = new RegExp(
+	`^\\s+(\\d+(?:[.,]\\d+)?)\\s*(${UNIT})\\s+(${AMT})\\s*${PER}\\/(?:${UNIT})(?:\\s+(${AMT}))?\\s*$`,
 	"i",
 );
+
+type PrintedQuantity = { quantity: number; unit: string; unitPrice: number };
+
+// The line under a product that says how much of it was bought; `total` only
+// where one is printed. Pieces are KPL in either language.
+export function readQuantity(line: string): (PrintedQuantity & { total?: number }) | null {
+	const [, quantity, unit, unitPrice, total] = line.match(QUANTITY_LINE) ?? [];
+	if (!quantity || !unit || !unitPrice) return null;
+	return {
+		quantity: parseAmount(quantity),
+		unit: /^ST/i.test(unit) ? "KPL" : unit.toUpperCase(),
+		unitPrice: parseAmount(unitPrice),
+		...(total ? { total: parseAmount(total) } : {}),
+	};
+}
+
 // e.g. "  KAMPANJA                   -0,98" — a discount applied to the item above
 const DISCOUNT_LINE = /^\s+(\S.*?)\s{2,}(-\d+[.,]\d{2})\s*$/;
 // Older receipts write discounts with the minus after the amount, at column 0:
 // "% ALENNUS   30%                    0.42-"
 const TRAILING_MINUS_LINE = new RegExp(`^(\\S.*?)\\s{2,}(${AMT})-\\s*$`);
-// e.g. "    2 KPL       1,99 €/KPL    3,98" — group line inside TASAERÄ blocks
-const GROUP_QUANTITY_LINE = new RegExp(
-	`^\\s+(\\d+(?:[.,]\\d+)?)\\s*(KPL|KG|L)\\s+(${AMT})\\s*${PER}\\/(KPL|KG|L)\\s+(${AMT})\\s*$`,
-	"i",
-);
 // "YHTEENSÄ   13,38", starred like the item lines on many receipts ("*YHTEENSÄ
 //   13,38 *"), "TOTALT" on Swedish ones, "Yhteensä    60,00 EUR" at fuel pumps.
 // Exactly one amount: the VAT table ends in a YHTEENSÄ row with three. Returned
@@ -243,19 +255,11 @@ function parsePrintedLines(receiptData: string): ParsedReceipt {
 			continue;
 		}
 
-		const groupQty = line.match(GROUP_QUANTITY_LINE);
-		if (groupQty?.[1] && groupQty[2] && groupQty[3] && currentItem) {
-			currentItem.quantity = parseAmount(groupQty[1]);
-			currentItem.unit = groupQty[2].toUpperCase();
-			currentItem.unitPrice = parseAmount(groupQty[3]);
-			continue;
-		}
-
-		const qty = line.match(QUANTITY_LINE);
-		if (qty?.[1] && qty[2] && qty[3] && currentItem) {
-			currentItem.quantity = parseAmount(qty[1]);
-			currentItem.unit = qty[2].toUpperCase();
-			currentItem.unitPrice = parseAmount(qty[3]);
+		const printed = readQuantity(line);
+		if (printed && currentItem) {
+			currentItem.quantity = printed.quantity;
+			currentItem.unit = printed.unit;
+			currentItem.unitPrice = printed.unitPrice;
 			continue;
 		}
 
