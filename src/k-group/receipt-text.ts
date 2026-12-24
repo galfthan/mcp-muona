@@ -4,6 +4,7 @@
 
 import { wallClockInFinland } from "../date-range.ts";
 import {
+	applyDiscount,
 	cents,
 	discountLine,
 	type ParsedReceipt,
@@ -82,30 +83,6 @@ function split(text: string): Sections | null {
 			.slice(0, customerEnd < 0 ? undefined : customerEnd)
 			.filter((line, index) => index === 0 || CUSTOMER_BENEFIT.test(line)),
 	};
-}
-
-// Over the articles an offer covers, by what each cost; whole cents, the last
-// one taking what rounding leaves. More than they cost is a line of its own.
-function applyDiscount(
-	items: ReceiptItem[],
-	covered: ReceiptItem[],
-	label: string,
-	amount: number,
-) {
-	const cost = cents(covered.reduce((sum, { total }) => sum + total, 0));
-	if (cost <= 0 || cost + amount < 0) {
-		items.push(discountLine(label, amount));
-		return;
-	}
-	let left = amount;
-	covered.forEach((item, index) => {
-		const isLast = index === covered.length - 1;
-		const share = isLast ? left : cents((amount * item.total) / cost);
-		left = cents(left - share);
-		item.total = cents(item.total + share);
-		item.discount = cents((item.discount ?? 0) + share);
-		item.notes.push(label);
-	});
 }
 
 function parseArticles(lines: string[], items: ReceiptItem[]): string[] {

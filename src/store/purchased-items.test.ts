@@ -174,12 +174,25 @@ describe("multi-buy offers", () => {
 		]);
 	});
 
-	test("different products stay together under all their names", () => {
+	test("different products are told apart by their prices", () => {
+		storeReceipt("a", "2026-08-03T10:00:00+03:00", 4, [
+			"KAMPANJA                    4,00",
+			"  TESTIKEKSI                3,00",
+			"  TESTISUKLAA               2,00",
+			"  ALENNUS                   -1,00",
+		]);
+		expect(totalsPerProduct(readPurchases(august).lines)).toMatchObject([
+			{ name: "TESTIKEKSI", total: 2.4 },
+			{ name: "TESTISUKLAA", total: 1.6 },
+		]);
+	});
+
+	test("without prices that explain the offer they stay together under all their names", () => {
 		storeReceipt("a", "2026-08-03T10:00:00+03:00", 4.6, [
 			"*TASAERÄ 2 KPL / 4,60 €               4,60 *",
 			"  *VADELMAJUOMA 0,5L         2,79 *",
 			"  *ANANASJUOMA 0,5L          2,79 *",
-			"  KAMPANJA                   -0,98",
+			"  KAMPANJA                   -0,50",
 		]);
 		expect(totalsPerProduct(readPurchases(august).lines)).toMatchObject([
 			{ name: "TASAERÄ: ANANASJUOMA 0,5L + VADELMAJUOMA 0,5L", quantities: { KPL: 2 }, total: 4.6 },

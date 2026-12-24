@@ -57,8 +57,9 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 				"them by `kind` (on receipts recognised by unit or wording). `purchasesTotal` includes " +
 				"them, `productsTotal` does not. A discount printed under a product is already in its " +
 				"total. A returned product has a negative total and quantity and lowers its product's " +
-				"sums, not `times`. A multi-buy (TASAERÄ) goes by its product's name, or by all names if " +
-				"it mixes products.\n" +
+				"sums, not `times`. A multi-buy's (TASAERÄ, KAMPANJA) products have their own rows, " +
+				"its discount shared between them; where the receipt gives no prices for them, one row " +
+				"has all their names.\n" +
 				"`purchasesWithoutLines` are in `purchasesTotal` but their items are not known yet; " +
 				"sync_receipts for that period may fetch them. `linesNotMatchingTotal` counts purchases " +
 				"whose lines do not add up to their total, and by how much in all." +

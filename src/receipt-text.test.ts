@@ -42,7 +42,7 @@ describe("parseReceiptText", () => {
 		expect(parsed.items.map((i) => i.name)).toEqual([
 			"KASVISSEKOITUS PAKASTE",
 			"KANAN KOIPIREISI MARINOI",
-			"TASAERÄ 2 KPL / 3,00 €",
+			"MEETVURSTI",
 			"KEVYTMAITOJUOMA LAKTON",
 			"BANAANI",
 		]);
@@ -63,13 +63,13 @@ describe("parseReceiptText", () => {
 		expect(banana?.unitPrice).toBe(1.99);
 	});
 
-	test("attaches group quantity, discount and sub-item note to TASAERÄ blocks", () => {
+	test("a TASAERÄ block is its product, with the quantity and the offer's discount", () => {
 		const group = parsed.items[2];
 		expect(group?.quantity).toBe(2);
 		expect(group?.unit).toBe("KPL");
 		expect(group?.unitPrice).toBe(1.99);
 		expect(group?.discount).toBe(-0.98);
-		expect(group?.notes).toContain("MEETVURSTI");
+		expect(group?.notes).toContain("TASAERÄ 2 KPL / 3,00 €");
 		expect(group?.notes).toContain("KAMPANJA");
 	});
 
@@ -170,8 +170,10 @@ describe("parseReceiptText edge cases", () => {
 		const sum = parsed.items.reduce((a, i) => a + i.total, 0);
 		expect(sum).toBeCloseTo(6.43, 2);
 		expect(parsed.items.map((i) => i.name)).toContain("PANTTI KMP 0,351-0,99L, V");
-		// component unit prices stay as notes, not items
-		expect(parsed.items.map((i) => i.name)).not.toContain("VADELMA-MELONI 0,5L");
+		expect(parsed.items.slice(0, 2).map((i) => [i.name, i.total, i.discount])).toEqual([
+			["VADELMA-MELONI 0,5L", 2.3, -0.49],
+			["MULTI B+C 0,5L", 2.3, -0.49],
+		]);
 	});
 
 	test("old format (pre-2023): dot decimals, EUR/KG unit prices, integer KPL groups", () => {
@@ -288,6 +290,80 @@ test("a returned product has a negative quantity and total", () => {
 	expect(parsed.items).toEqual([
 		{ name: "TESTIPAITA", total: -40, quantity: -2, unit: "KPL", unitPrice: 20, notes: [] },
 	]);
+});
+
+describe("parseReceiptText on offers", () => {
+	const parse = (lines: string[], total: string) =>
+		parseReceiptText(["HEADER", ...lines, `YHTEENSÄ     ${total}`].join("\n")).items;
+
+	test("the products share the discount by their price, and cents are not lost", () => {
+		for (const offer of ["KAMPANJA", "YHTEISHINTA 5,00 €", "PARTI 3 ST. / 5,00 €"]) {
+			const items = parse(
+				[
+					`*${offer}                    5,00 *`,
+					"  *TESTISIPSI ERITTÄIN PITKÄ NIMI 250G 3,00 *",
+					"  *TESTIDIPPI                  2,00 *",
+					"  *TESTIKASTIKE                1,00 *",
+					"  KAMPANJA                    -1,00",
+				],
+				"5,00",
+			);
+			expect(items).toEqual([
+				{
+					name: "TESTISIPSI ERITTÄIN PITKÄ NIMI 250G",
+					total: 2.5,
+					discount: -0.5,
+					notes: [offer, "KAMPANJA"],
+				},
+				{ name: "TESTIDIPPI", total: 1.67, discount: -0.33, notes: [offer, "KAMPANJA"] },
+				{ name: "TESTIKASTIKE", total: 0.83, discount: -0.17, notes: [offer, "KAMPANJA"] },
+			]);
+		}
+	});
+
+	test("a deposit under an offer keeps its own quantity", () => {
+		const items = parse(
+			[
+				"*TASAERÄ 2 KPL / 3,00 €               3,00 *",
+				"  *TESTIJUOMA 0,25L                 *",
+				"    2 KPL       2,00 €/KPL    4,00",
+				"  KAMPANJA                   -1,00",
+				"  *PANTTI KMP 0 - 0,35L, V            0,30 *",
+				"    2 KPL       0,15 €/KPL",
+			],
+			"3,30",
+		);
+		expect(items).toMatchObject([
+			{ name: "TESTIJUOMA 0,25L", total: 3, quantity: 2, unitPrice: 2, discount: -1 },
+			{ name: "PANTTI KMP 0 - 0,35L, V", total: 0.3, quantity: 2, unitPrice: 0.15 },
+		]);
+	});
+
+	test("one whose products do not come to its price stays as printed", () => {
+		const items = parse(
+			["*TASAERÄ 2 KPL / 3,00 €               3,00 *", "  *TESTIDIPPI                  2,00 *"],
+			"3,00",
+		);
+		expect(items).toMatchObject([{ name: "TASAERÄ 2 KPL / 3,00 €", total: 3 }]);
+	});
+
+	test("a product with its normal price under it is no offer", () => {
+		const items = parse(
+			[
+				"*TESTIKAHVI                           1,50 *",
+				"  NORM.                       2,00",
+				"  KAMPANJA                   -0,50",
+			],
+			"1,50",
+		);
+		expect(items).toMatchObject([{ name: "TESTIKAHVI", total: 1.5, discount: -0.5 }]);
+	});
+
+	test("a product with a price in its name is no offer", () => {
+		expect(parse(["*TESTIKORTTI 2,50                          2,50 *"], "2,50")).toEqual([
+			{ name: "TESTIKORTTI 2,50", total: 2.5, notes: [] },
+		]);
+	});
 });
 
 describe("parseReceiptText totals", () => {

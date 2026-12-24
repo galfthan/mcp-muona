@@ -122,8 +122,9 @@ function kindOf(row: LineRow, store: string): string {
 
 const MULTI_BUY = /^TASAERÄ(?:\s+(\d+)\s*KPL)?/i;
 
-// A multi-buy line is named after the offer ("TASAERÄ 2 KPL / 3,00 €"), and what
-// was bought is in its notes. One product gets its own name; several share a
+// The parser gives an offer's products as lines of their own. Where their prices do
+// not explain what was paid, one line is named after the offer ("TASAERÄ 2 KPL /
+// 3,00 €"), and what was bought is in its notes. One product gets its own name; several share a
 // price that cannot be divided, so they stay together under all their names.
 function namedAfterProducts(row: LineRow): Pick<LineRow, "name" | "quantity" | "unit"> {
 	const offer = MULTI_BUY.exec(row.name);

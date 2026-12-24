@@ -34,6 +34,33 @@ export const discountLine = (label: string, amount: number): ReceiptItem => ({
 	notes: [],
 });
 
+const sumOf = (items: ReceiptItem[]): number =>
+	cents(items.reduce((sum, item) => sum + item.total, 0));
+
+// Over the articles an offer covers, by what each cost; whole cents, the last
+// one taking what rounding leaves. More than they cost is a line of its own.
+export function applyDiscount(
+	items: ReceiptItem[],
+	covered: ReceiptItem[],
+	label: string,
+	amount: number,
+) {
+	const cost = sumOf(covered);
+	if (cost <= 0 || cost + amount < 0) {
+		items.push(discountLine(label, amount));
+		return;
+	}
+	let left = amount;
+	covered.forEach((item, index) => {
+		const isLast = index === covered.length - 1;
+		const share = isLast ? left : cents((amount * item.total) / cost);
+		left = cents(left - share);
+		item.total = cents(item.total + share);
+		item.discount = cents((item.discount ?? 0) + share);
+		item.notes.push(label);
+	});
+}
+
 function parseAmount(text: string): number {
 	return Number.parseFloat(text.replace(",", "."));
 }
@@ -154,9 +181,6 @@ function stationItem(lines: string[]): { item: ReceiptItem; used: number } | nul
 	return null;
 }
 
-const sumOf = (items: ReceiptItem[]): number =>
-	cents(items.reduce((sum, item) => sum + item.total, 0));
-
 // Null when the receipt has another layout. The total is given only when the
 // items come to it: a line this does not know must show as a mismatch.
 function parseStationReceipt(receiptData: string): ParsedReceipt | null {
@@ -209,6 +233,57 @@ export function parseReceiptText(receiptData: string): ParsedReceipt {
 	return parseStationReceipt(receiptData) ?? parsePrintedLines(receiptData);
 }
 
+// The offers seen, the last one Swedish. The heading must be known: any discounted
+// product has its normal price under it ("NORM.  2,00" / "KAMPANJA  -0,50"), which
+// adds up like an offer of one product.
+const OFFER_LINE = /^(KAMPANJA|TASAERÄ|YHTEISHINTA|PARTI)(\s|$)/i;
+// "  *TESTIJUOMA 0,5L         2,79 *", a product of an offer; the price is missing
+// where the quantity line has it. One space may be all a long name leaves.
+const MEMBER_LINE = new RegExp(`^\\*?\\s*(\\S.*?)(?:\\s+(${AMT}))?\\s*\\*?$`);
+const DEPOSIT_LINE = /^PANTTI?\b/i;
+
+// An offer is printed as a line with what was paid for it, "TASAERÄ 2 KPL / 3,00 €",
+// and indented under it the products at their own prices, what the offer takes off,
+// and deposits on top. Gives those products, each with its share of the discount, or
+// null when this is no offer or its products do not come to the price paid.
+function readOffer(offer: string, paid: number, below: string[]): ReceiptItem[] | null {
+	if (!OFFER_LINE.test(offer)) return null;
+	const members: ReceiptItem[] = [];
+	const deposits: ReceiptItem[] = [];
+	const discounts: { label: string; amount: number }[] = [];
+	let last: ReceiptItem | null = null;
+
+	for (const line of below) {
+		const quantity = readQuantity(line);
+		const discount = line.match(DISCOUNT_LINE);
+		const [, name, price] = line.trim().match(MEMBER_LINE) ?? [];
+		if (quantity) {
+			if (last === null) return null;
+			const { total = last.total, ...printed } = quantity;
+			Object.assign(last, printed, { total });
+		} else if (discount?.[1] && discount[2]) {
+			discounts.push({ label: discount[1].trim(), amount: parseAmount(discount[2]) });
+		} else if (name) {
+			last = { name, total: price ? parseAmount(price) : 0, notes: [] };
+			if (DEPOSIT_LINE.test(name)) {
+				deposits.push(last);
+			} else {
+				// A discount between products may be off some of them only.
+				if (discounts.length > 0) return null;
+				last.notes.push(offer);
+				members.push(last);
+			}
+		}
+	}
+
+	const off = discounts.reduce((sum, { amount }) => sum + amount, 0);
+	const priced = members.length > 0 && members.every(({ total }) => total > 0);
+	if (!priced || cents(sumOf(members) + off) !== paid) return null;
+	const items = [...members];
+	for (const { label, amount } of discounts) applyDiscount(items, members, label, amount);
+	return [...items, ...deposits];
+}
+
 function parsePrintedLines(receiptData: string): ParsedReceipt {
 	const lines = receiptData.split("\n");
 	const items: ReceiptItem[] = [];
@@ -216,10 +291,13 @@ function parsePrintedLines(receiptData: string): ParsedReceipt {
 	let total: number | null = null;
 	let storeHeader: string | null = null;
 	let currentItem: ReceiptItem | null = null;
+	// What a quantity line is about: the item above, or a deposit under it.
+	let countedItem: ReceiptItem | null = null;
 	// Everything after the total is payment/VAT/footer noise — stop item parsing there.
 	let afterTotal = false;
 
-	for (const rawLine of lines) {
+	for (let at = 0; at < lines.length; at++) {
+		const rawLine = lines[at] ?? "";
 		const line = rawLine.trimEnd();
 		if (line.trim() === "") continue;
 
@@ -257,10 +335,10 @@ function parsePrintedLines(receiptData: string): ParsedReceipt {
 		}
 
 		const printed = readQuantity(line);
-		if (printed && currentItem) {
-			currentItem.quantity = printed.quantity;
-			currentItem.unit = printed.unit;
-			currentItem.unitPrice = printed.unitPrice;
+		if (printed && countedItem) {
+			countedItem.quantity = printed.quantity;
+			countedItem.unit = printed.unit;
+			countedItem.unitPrice = printed.unitPrice;
 			continue;
 		}
 
@@ -272,7 +350,17 @@ function parsePrintedLines(receiptData: string): ParsedReceipt {
 			if (item?.[1] && item[2] && !SUMMARY_KEYWORD_LINE.test(line) && !looksLikeVatRow(item[1])) {
 				const name = item[1].trim();
 				const price = parseAmount(item[2]);
+				const rest = lines.slice(at + 1);
+				const end = rest.findIndex((next) => !/^\s+\S/.test(next));
+				const below = end < 0 ? rest : rest.slice(0, end);
+				const offered = readOffer(name, price, below);
+				if (offered) {
+					items.push(...offered);
+					at += below.length;
+					continue;
+				}
 				currentItem = pumpItem(name, price) ?? { name, total: price, notes: [] };
+				countedItem = currentItem;
 				items.push(currentItem);
 				continue;
 			}
@@ -288,11 +376,12 @@ function parsePrintedLines(receiptData: string): ParsedReceipt {
 			// component unit prices, already covered by the group total.
 			const subItem = line.trim().match(ITEM_LINE);
 			if (subItem?.[1] && subItem[2] && /^\*?\s*PANTTI/i.test(subItem[1].trim())) {
-				items.push({
+				countedItem = {
 					name: subItem[1].trim().replace(/^\*\s*/, ""),
 					total: parseAmount(subItem[2]),
 					notes: [],
-				});
+				};
+				items.push(countedItem);
 				continue;
 			}
 			const note = line
