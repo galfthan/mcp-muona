@@ -205,6 +205,14 @@ describe("totals per product", () => {
 		});
 	});
 
+	test("a return's printed quantity lowers the pieces bought", () => {
+		storeReceipt("a", "2026-08-03T10:00:00+03:00", 6, ["PAITA    6,00", "  3 KPL   2,00 €/KPL"]);
+		storeReceipt("b", "2026-08-04T10:00:00+03:00", -2, ["PAITA    -2,00", "  -1 KPL   2,00 €/KPL"]);
+		expect(totalsPerProduct(readPurchases(august).lines)).toMatchObject([
+			{ name: "PAITA", times: 1, quantities: { KPL: 2 }, total: 4 },
+		]);
+	});
+
 	test("weight and pieces of one product are not added together", () => {
 		storeReceipt("a", "2026-08-03T10:00:00+03:00", 3.5, [
 			"BANAANI    1,56",

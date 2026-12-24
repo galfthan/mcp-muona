@@ -275,6 +275,21 @@ test("a receipt in Swedish: pieces, weight, deposit and campaign", () => {
 	]);
 });
 
+test("a returned product has a negative quantity and total", () => {
+	const parsed = parseReceiptText(
+		[
+			"HEADER",
+			"PALAUTUS:",
+			"*TESTIPAITA                         -40,00 *",
+			"  -2 KPL           20,00 €/KPL",
+			"YHTEENSÄ                            -40,00",
+		].join("\n"),
+	);
+	expect(parsed.items).toEqual([
+		{ name: "TESTIPAITA", total: -40, quantity: -2, unit: "KPL", unitPrice: 20, notes: [] },
+	]);
+});
+
 describe("parseReceiptText totals", () => {
 	test("a starred total ends the items, and the VAT table's total row is not the total", () => {
 		const parsed = parseReceiptText(

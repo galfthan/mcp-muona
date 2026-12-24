@@ -48,9 +48,10 @@ const PER = "(?:€|EUR)";
 const ITEM_LINE = new RegExp(`^\\*?(\\S.*?)\\s{2,}(-?${AMT})(?:\\s*EUR)?\\s*\\*?\\s*$`);
 // e.g. "  0,784 KG   1,99 €/KG", "  10,000 KWH 0,35 €/KWH", "  2 ST.  1,50 €/ST."
 // in Swedish or old "     2 KPL       1.15 EUR/KPL" (integer quantity, dot decimals,
-// EUR/). Inside TASAERÄ blocks the line's sum follows: "2 KPL  1,99 €/KPL  3,98".
+// EUR/). A returned product has a negative quantity. Inside TASAERÄ blocks the line's
+// sum follows: "2 KPL  1,99 €/KPL  3,98".
 const QUANTITY_LINE = new RegExp(
-	`^\\s+(\\d+(?:[.,]\\d+)?)\\s*(${UNIT})\\s+(${AMT})\\s*${PER}\\/(?:${UNIT})(?:\\s+(${AMT}))?\\s*$`,
+	`^\\s+(-?\\d+(?:[.,]\\d+)?)\\s*(${UNIT})\\s+(${AMT})\\s*${PER}\\/(?:${UNIT})(?:\\s+(${AMT}))?\\s*$`,
 	"i",
 );
 
