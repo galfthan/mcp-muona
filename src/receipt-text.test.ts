@@ -120,8 +120,16 @@ describe("parseReceiptText edge cases", () => {
 			].join("\n"),
 		);
 		expect(parsed.total).toBe(60);
-		expect(parsed.items).toHaveLength(1);
-		expect(parsed.items[0]?.total).toBe(60);
+		expect(parsed.items).toEqual([
+			{ name: "BE 95 E10", total: 60, quantity: 30, unit: "L", unitPrice: 2, notes: [] },
+		]);
+	});
+
+	test("a line shaped like a pump's whose figures do not multiply stays as printed", () => {
+		const parsed = parseReceiptText(
+			["HEADER", "2 TESTILEVY 30,00  2,000      45,00 EUR", "Yhteensä     45,00 EUR"].join("\n"),
+		);
+		expect(parsed.items).toEqual([{ name: "2 TESTILEVY 30,00  2,000", total: 45, notes: [] }]);
 	});
 
 	test("EV-charging receipt: VÄLISUMMA not doubled, KWH quantity attached", () => {

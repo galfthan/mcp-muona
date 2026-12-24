@@ -93,6 +93,19 @@ function isFuelPrice(euros: number, litres: number, perLitre: number): boolean {
 	return Math.abs(euros - litres * perLitre) <= rounding;
 }
 
+// An unattended pump prints everything on one line: pump number, fuel, litres and
+// price per litre, before the sum ("1 BE 95 E10  30,00  2,000      60,00 EUR").
+const PUMP_LINE = /^\d+\s+(\S.*?)\s+(\d+[.,]\d{2})\s+(\d+[.,]\d{3})$/;
+
+function pumpItem(printed: string, total: number): ReceiptItem | null {
+	const pump = printed.match(PUMP_LINE);
+	if (!pump?.[1] || !pump[2] || !pump[3]) return null;
+	const quantity = parseAmount(pump[2]);
+	const unitPrice = parseAmount(pump[3]);
+	if (!isFuelPrice(total, quantity, unitPrice)) return null;
+	return { name: pump[1], total, quantity, unit: "L", unitPrice, notes: [] };
+}
+
 // Car washes and fuel at some ABC stations come on a layout of their own, without
 // a price on the product's line: "TESTIPESU x 1" / "á 20,00" and "Test Diesel" /
 // "Litraa 40,00" / "Hinta EUR/l 1,500". Only its total has "YHTEENSÄ: EUR".
@@ -252,7 +265,9 @@ function parsePrintedLines(receiptData: string): ParsedReceipt {
 		if (!indented) {
 			const item = line.match(ITEM_LINE);
 			if (item?.[1] && item[2] && !SUMMARY_KEYWORD_LINE.test(line) && !looksLikeVatRow(item[1])) {
-				currentItem = { name: item[1].trim(), total: parseAmount(item[2]), notes: [] };
+				const name = item[1].trim();
+				const price = parseAmount(item[2]);
+				currentItem = pumpItem(name, price) ?? { name, total: price, notes: [] };
 				items.push(currentItem);
 				continue;
 			}
