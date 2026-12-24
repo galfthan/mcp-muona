@@ -311,3 +311,99 @@ describe("parseReceiptText totals", () => {
 		expect(parsed.items).toHaveLength(1);
 	});
 });
+
+describe("parseReceiptText on ABC station receipts", () => {
+	const station = (printed: string[], total: string): string =>
+		[
+			"ABC TESTILÄ",
+			"Testitie 1",
+			"00000 TESTILÄ",
+			"1.1.2026 12.00.00",
+			...printed,
+			`YHTEENSÄ: EUR                     ${total}`,
+			"",
+			"KORTTITAPAHTUMA",
+			`Debit/Veloitus                 ${total} EUR`,
+			"EUR ALV 0%                        10,00",
+			"ALV %                             25,50",
+			"ALV EUR                            2,55",
+			`Yhteensä:                         ${total}`,
+			`Bonusostoihin kirjattu 0000       ${total}`,
+			"Viite:                   00000000000000",
+		].join("\n");
+
+	test.each(["TESTIETU PESUKAMPANJA", "TESTIETU PESUHINTA"])(
+		"a car wash is one item with its discount: %s",
+		(campaign) => {
+			const parsed = parseReceiptText(
+				station(["TESTIPESU x 1", "á 20,00", `${campaign} EUR 3,00 -`], "17,00"),
+			);
+			expect(parsed.items).toEqual([
+				{
+					name: "TESTIPESU",
+					total: 17,
+					quantity: 1,
+					unit: "KPL",
+					unitPrice: 20,
+					discount: -3,
+					notes: [campaign],
+				},
+			]);
+			expect(parsed.total).toBe(17);
+			expect(parsed.storeHeader).toBe("ABC TESTILÄ");
+		},
+	);
+
+	test("several washes without a discount", () => {
+		const parsed = parseReceiptText(station(["TESTIPESU x 2", "á 20,00"], "40,00"));
+		expect(parsed.items).toEqual([
+			{ name: "TESTIPESU", total: 40, quantity: 2, unit: "KPL", unitPrice: 20, notes: [] },
+		]);
+		expect(parsed.total).toBe(40);
+	});
+
+	// 33.33 l x 1.501 is 50.03: the litres are rounded, the charge is what was paid.
+	test.each([
+		["40,00", "1,500", "60,00", 60],
+		["33,33", "1,501", "50,02", 50.02],
+	])("fuel is one item in litres: %s l at %s", (litres, perLitre, printed, total) => {
+		const parsed = parseReceiptText(
+			station(
+				[
+					"Test Diesel",
+					`Litraa                            ${litres}`,
+					`Hinta  EUR/l                      ${perLitre}`,
+				],
+				printed,
+			),
+		);
+		expect(parsed.items).toEqual([
+			{
+				name: "Test Diesel",
+				total,
+				quantity: Number(litres.replace(",", ".")),
+				unit: "L",
+				unitPrice: Number(perLitre.replace(",", ".")),
+				notes: [],
+			},
+		]);
+		expect(parsed.total).toBe(total);
+	});
+
+	test("no total is given when the lines do not come to the printed one", () => {
+		const wash = ["TESTIPESU x 1", "á 20,00"];
+		const unknown = parseReceiptText(station([...wash, "OUTO RIVI 5"], "25,00"));
+		expect(unknown.total).toBeNull();
+		expect(unknown.items.map((i) => i.name)).toEqual(["TESTIPESU"]);
+		expect(unknown.unparsedLines).toContain("OUTO RIVI 5");
+
+		const fuel = ["Test Diesel", "Litraa    40,00", "Hinta  EUR/l    1,500"];
+		expect(parseReceiptText(station(fuel, "65,00")).total).toBeNull();
+		expect(parseReceiptText(station([], "25,00")).total).toBeNull();
+	});
+
+	test("summary lines are no items even where no total is recognised", () => {
+		const text = station([], "17,00").replace("YHTEENSÄ: EUR", "YHTEENSÄ: SEK");
+		expect(parseReceiptText(text)).toMatchObject({ items: [], total: null });
+	});
+});

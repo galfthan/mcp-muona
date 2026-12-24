@@ -5,7 +5,7 @@
 
 // Raise this with every change that makes stored receipts parse differently:
 // they are then parsed again once, at the next start (see store/reparse.ts).
-export const PARSER_VERSION = 2;
+export const PARSER_VERSION = 3;
 
 export interface ReceiptItem {
 	name: string;
@@ -75,7 +75,7 @@ const SEPARATOR_LINE = /^-{10,}\s*$/;
 // (VÄLISUMMA on EV-charging receipts would double the item sum). The Swedish
 // ones are those seen on real receipts.
 const SUMMARY_KEYWORD_LINE =
-	/^(VÄLISUMMA|YHT\.|ALV\b|BONUSTA|KORTTITAPAHTUMA|Debit|Veloitus|INKÖP SOM GER BONUS|Kredit\/)/i;
+	/^(VÄLISUMMA|YHT\.|(?:YHTEENSÄ|TOTALT)[\s:]|(?:EUR )?ALV\b|BONUSTA|Bonusostoihin|KORTTITAPAHTUMA|Debit|Veloitus|INKÖP SOM GER BONUS|Kredit\/)/i;
 // VAT table rows ("25,50  47,81  12,19  60,00 EUR", "6  13,50%  13,70  1,86")
 // carry several amounts and, unlike a real product line, no letters in the part
 // before the price. Requiring a letter keeps PANTTI/fuel lines (whose names
@@ -86,7 +86,104 @@ function looksLikeVatRow(body: string): boolean {
 	return !HAS_LETTER.test(body) && (body.match(AMT_GLOBAL) ?? []).length >= 1;
 }
 
+// Litres are printed to two decimals and the price to three, so their product can
+// be some cents off what was charged.
+function isFuelPrice(euros: number, litres: number, perLitre: number): boolean {
+	const rounding = 0.005 * perLitre + 0.0005 * litres + 0.005;
+	return Math.abs(euros - litres * perLitre) <= rounding;
+}
+
+// Car washes and fuel at some ABC stations come on a layout of their own, without
+// a price on the product's line: "TESTIPESU x 1" / "á 20,00" and "Test Diesel" /
+// "Litraa 40,00" / "Hinta EUR/l 1,500". Only its total has "YHTEENSÄ: EUR".
+const STATION_TOTAL = new RegExp(`^YHTEENSÄ:\\s*EUR\\s+(${AMT})$`);
+const STATION_SERVICE = /^(\S.*?)\s+x\s+(\d+)$/;
+const STATION_EACH = new RegExp(`^á\\s+(${AMT})$`);
+const STATION_LITRES = /^Litraa\s+(\d+[.,]\d+)$/;
+const STATION_PER_LITRE = /^Hinta\s+EUR\/l\s+(\d+[.,]\d+)$/;
+// "TESTIETU PESUKAMPANJA EUR 5,00 -", under what it lowers the price of
+const STATION_DISCOUNT = new RegExp(`^(\\S.*?)\\s+EUR\\s+(${AMT})\\s*-$`);
+
+function stationItem(lines: string[]): { item: ReceiptItem; used: number } | null {
+	const [first = "", second = "", third = ""] = lines;
+	const service = first.match(STATION_SERVICE);
+	const each = second.match(STATION_EACH);
+	if (service?.[1] && service[2] && each?.[1]) {
+		const quantity = Number(service[2]);
+		const unitPrice = parseAmount(each[1]);
+		const total = cents(quantity * unitPrice);
+		return {
+			item: { name: service[1], total, quantity, unit: "KPL", unitPrice, notes: [] },
+			used: 2,
+		};
+	}
+	const litres = second.match(STATION_LITRES);
+	const perLitre = third.match(STATION_PER_LITRE);
+	if (litres?.[1] && perLitre?.[1]) {
+		const quantity = parseAmount(litres[1]);
+		const unitPrice = parseAmount(perLitre[1]);
+		const total = cents(quantity * unitPrice);
+		return { item: { name: first, total, quantity, unit: "L", unitPrice, notes: [] }, used: 3 };
+	}
+	return null;
+}
+
+const sumOf = (items: ReceiptItem[]): number =>
+	cents(items.reduce((sum, item) => sum + item.total, 0));
+
+// Null when the receipt has another layout. The total is given only when the
+// items come to it: a line this does not know must show as a mismatch.
+function parseStationReceipt(receiptData: string): ParsedReceipt | null {
+	const lines = receiptData
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line !== "");
+	const end = lines.findIndex((line) => STATION_TOTAL.test(line));
+	const printed = lines[end]?.match(STATION_TOTAL)?.[1];
+	if (printed === undefined) return null;
+
+	const items: ReceiptItem[] = [];
+	const unparsedLines: string[] = [];
+	for (let at = 1; at < end; ) {
+		const line = lines[at] ?? "";
+		const found = stationItem(lines.slice(at, end));
+		const discount = line.match(STATION_DISCOUNT);
+		const above = items.at(-1);
+		if (found) {
+			items.push(found.item);
+		} else if (discount?.[1] && discount[2] && above) {
+			const amount = parseAmount(discount[2]);
+			above.total = cents(above.total - amount);
+			above.discount = cents((above.discount ?? 0) - amount);
+			above.notes.push(discount[1]);
+		} else {
+			unparsedLines.push(line);
+		}
+		at += found?.used ?? 1;
+	}
+
+	const total = parseAmount(printed);
+	const missing = cents(total - sumOf(items));
+	const fuel = items.find(({ unit }) => unit === "L");
+	if (fuel?.quantity && fuel.unitPrice) {
+		const charged = fuel.total - (fuel.discount ?? 0) + missing;
+		if (isFuelPrice(charged, fuel.quantity, fuel.unitPrice)) {
+			fuel.total = cents(fuel.total + missing);
+		}
+	}
+	return {
+		items,
+		total: sumOf(items) === total ? total : null,
+		storeHeader: lines[0] ?? null,
+		unparsedLines,
+	};
+}
+
 export function parseReceiptText(receiptData: string): ParsedReceipt {
+	return parseStationReceipt(receiptData) ?? parsePrintedLines(receiptData);
+}
+
+function parsePrintedLines(receiptData: string): ParsedReceipt {
 	const lines = receiptData.split("\n");
 	const items: ReceiptItem[] = [];
 	const unparsedLines: string[] = [];
