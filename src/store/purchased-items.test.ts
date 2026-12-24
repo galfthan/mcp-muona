@@ -21,11 +21,17 @@ afterEach(() => {
 });
 
 // Printed lines, stored the way a sync does it.
-function storeReceipt(id: string, at: string, total: number, lines: string[] | null): void {
+function storeReceipt(
+	id: string,
+	at: string,
+	total: number,
+	lines: string[] | null,
+	store = "S-market Testilä",
+): void {
 	upsertReceiptSummary({
 		receiptId: id,
 		placeOfBusinessCode: "1",
-		placeOfBusinessName: "S-market Testilä",
+		placeOfBusinessName: store,
 		transactionStart: at,
 		totalAmount: total,
 	});
@@ -88,6 +94,24 @@ describe("what counts", () => {
 			["discount", null, -0.3],
 			["product", -1, -1],
 		]);
+	});
+
+	test("fuel and car washes are kept apart from products", () => {
+		const pump = ["3 TEST DIES 40,00  1,500      60,00 EUR"];
+		storeReceipt("a", "2026-08-03T10:00:00+03:00", 60, pump, "ABC Testilä");
+		storeReceipt("b", "2026-08-04T10:00:00+03:00", 20, ["TESTIPESU    20,00"], "ABC Testilä");
+		storeReceipt("c", "2026-08-05T10:00:00+03:00", 19, [
+			"LATTIAPESU    4,00",
+			"TESTI AUTOPESULA    15,00",
+		]);
+		const { lines } = readPurchases(august);
+		expect(lines.map((l) => [l.name, l.kind, l.quantity, l.unit])).toEqual([
+			["TEST DIES", "fuel", 40, "L"],
+			["TESTIPESU", "car_wash", null, null],
+			["LATTIAPESU", "product", 1, "KPL"],
+			["TESTI AUTOPESULA", "car_wash", null, null],
+		]);
+		expect(totalsPerProduct(lines).map((p) => p.name)).toEqual(["LATTIAPESU"]);
 	});
 
 	test("web shop charges are no products", () => {

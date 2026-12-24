@@ -52,11 +52,13 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 				"`nextOffset` how to go on. The figures before the rows always cover the whole period.\n" +
 				"Products are joined only by the exact same name in the same chain, since the history has " +
 				"no product ids: one product can have several rows. Combine them only when sure, and say so.\n" +
-				"Bottle deposits, delivery, packaging, fees and separate discounts are not products: " +
-				"`otherLines` sums them, and lines tell them by `kind` (on receipts recognised by " +
-				"wording). A discount printed under a product is already in its total. A returned " +
-				"product has a negative total and quantity and lowers its product's sums, not `times`. A " +
-				"multi-buy (TASAERÄ) goes by its product's name, or by all names if it mixes products.\n" +
+				"Fuel (with car charging), car washes, bottle deposits, delivery, packaging, fees and " +
+				"separate discounts are not products: `otherLines` sums each, and `view: lines` tells " +
+				"them by `kind` (on receipts recognised by unit or wording). `purchasesTotal` includes " +
+				"them, `productsTotal` does not. A discount printed under a product is already in its " +
+				"total. A returned product has a negative total and quantity and lowers its product's " +
+				"sums, not `times`. A multi-buy (TASAERÄ) goes by its product's name, or by all names if " +
+				"it mixes products.\n" +
 				"`purchasesWithoutLines` are in `purchasesTotal` but their items are not known yet; " +
 				"sync_receipts for that period may fetch them. `linesNotMatchingTotal` counts purchases " +
 				"whose lines do not add up to their total, and by how much in all." +

@@ -168,13 +168,13 @@ and `purchase_history_stats` shows how much history there is. `get_coupons` uses
 history to guess which coupons you have already used.
 
 `get_purchased_items` is for questions about a whole period, such as what you buy every week
-and what only now and then. Deposits, web shop delivery, packaging and picking, and separate
-discounts are summed apart from the products, and a returned product lowers that product's
+and what only now and then. Fuel, car washes, deposits, web shop delivery, packaging and picking,
+and separate discounts are summed apart from the products, and a returned product lowers that product's
 sums. Receipts have no product ids, so products are joined only by the exact same name.
 
 **Receipt parsing.** Each receipt's text is split into product lines and checked against
-the receipt total (the `parser_ok` column); grocery, fuel-pump and EV-charging receipts
-are supported. When an update improves the parser, the server parses every
+the receipt total (the `parser_ok` column); grocery, fuel, car wash and EV-charging
+receipts are supported. When an update improves the parser, the server parses every
 stored receipt again once at its next start, without downloading anything. While working on
 the parser (`src/receipt-text.ts`), `bun run reparse` does the same at once.
 

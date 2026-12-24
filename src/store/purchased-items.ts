@@ -20,7 +20,7 @@ export type PurchasedLine = {
 	chain: ReceiptChain;
 	account: string;
 	store: string;
-	// product, deposit, delivery, packaging, fee or discount.
+	// product, fuel, car_wash, deposit, delivery, packaging, fee or discount.
 	kind: string;
 	name: string;
 	quantity: number | null;
@@ -98,10 +98,21 @@ function chargeOf(name: string): string | null {
 	return (webShop && /MAKSU/i.test(name)) || /KERÄILYMAKSU/i.test(name) ? "fee" : null;
 }
 
-// A printed receipt does not say what a line is. Only the wordings of deposits,
-// web shop charges and discounts are told apart; any other negative line is a
-// returned product.
-function kindOf(row: LineRow): string {
+// Only fuel is sold by the litre, and only car charging by the kilowatt-hour.
+const FUEL_UNIT = /^(L|KWH)$/i;
+
+// The washes of ABC stations have names of their own ("TESTIPESU"). In a shop such
+// a name can be a detergent's.
+function isCarWash(name: string, store: string): boolean {
+	return /AUTOPESU(LA)?$/i.test(name) || (/^ABC\s/i.test(store) && /PESU$/i.test(name));
+}
+
+// A printed receipt does not say what a line is. Fuel is known by its unit, and
+// car washes, deposits, web shop charges and discounts by their wording; any other
+// negative line is a returned product.
+function kindOf(row: LineRow, store: string): string {
+	if (row.unit !== null && FUEL_UNIT.test(row.unit)) return "fuel";
+	if (isCarWash(row.name, store)) return "car_wash";
 	if (DEPOSIT.test(row.name)) return "deposit";
 	const charge = chargeOf(row.name);
 	if (charge) return charge;
@@ -131,7 +142,7 @@ function namedAfterProducts(row: LineRow): Pick<LineRow, "name" | "quantity" | "
 }
 
 function toLine(row: LineRow, purchase: PurchaseRow): PurchasedLine {
-	const kind = kindOf(row);
+	const kind = kindOf(row, purchase.place_of_business_name);
 	const { name, quantity, unit } = namedAfterProducts(row);
 	// A line without a quantity is one piece.
 	const amount = kind === "product" ? (quantity ?? 1) : quantity;
