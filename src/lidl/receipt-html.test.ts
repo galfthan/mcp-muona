@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { decodeEntities } from "./html.ts";
-import { parseLidlReceipt } from "./receipt-html.ts";
+import { correctStoredLidlReceipt, parseLidlReceipt } from "./receipt-html.ts";
 import { article, discount, receiptHtml } from "./test-fakes.ts";
 
 const parse = (...lines: string[]) => parseLidlReceipt(receiptHtml(lines)).parsed;
@@ -160,8 +160,74 @@ describe("lines printed as one text", () => {
 		expect(unparsedLines).toEqual([]);
 	});
 
+	test("on older receipts a discount is one text too, under its article", () => {
+		const { items, total } = parse(
+			milk,
+			line(3, "     2 kpl 1,5 eurolla             -0,50"),
+			line(4, "     Bonuskuponki                  -0,10"),
+			article({ line: 5, id: "2", name: "Leip&auml;", price: "3,00" }),
+		);
+		expect(items).toMatchObject([
+			{ name: "Maito", total: 1.4, discount: -0.6, notes: ["2 kpl 1,5 eurolla", "Bonuskuponki"] },
+			{ name: "Leipä", total: 3 },
+		]);
+		expect(total).toBe(4.4);
+	});
+
+	test("a discount under a bottle refund is not the article's before it", () => {
+		const { items } = parse(
+			milk,
+			line(3, "Panttipalautus            -1,00  A"),
+			line(4, "Bonuskuponki              -0,10"),
+		);
+		expect(items.map((i) => i.total)).toEqual([2, -1, -0.1]);
+	});
+
 	test("a weight without attributes is no line of its own", () => {
 		expect(parse(milk, line(3, "   0,692 kg x  1,99 EUR/kg")).unparsedLines).toEqual([]);
+	});
+});
+
+describe("receipts stored with their discounts apart", () => {
+	const bought = (name: string, total: number) => ({
+		name,
+		total,
+		quantity: 1,
+		unit: "KPL",
+		unitPrice: total,
+		notes: [],
+	});
+	const off = (label: string, total: number) => ({ name: `Alennus: ${label}`, total, notes: [] });
+
+	test("get them into the articles, and a second run changes nothing", () => {
+		const stored = [bought("Maito", 2), off("ALENNUS 30%", -0.6), off("Bonuskuponki", -0.1)];
+		const once = correctStoredLidlReceipt("Lidl Testilä\nYHTEENSÄ    1,30", stored);
+		expect(once.items).toEqual([
+			{
+				...bought("Maito", 1.3),
+				unitPrice: 2,
+				discount: -0.7,
+				notes: ["ALENNUS 30%", "Bonuskuponki"],
+			},
+		]);
+		expect(once.total).toBe(1.3);
+		expect(correctStoredLidlReceipt("Lidl Testilä", once.items).items).toEqual(once.items);
+	});
+
+	test("one off the whole receipt, or larger than its article, stays apart", () => {
+		const text = "Maito   2,00\nVälisumma   1,50\nBonuskuponki   −1,00\nYHTEENSÄ   0,50";
+		const stored = [bought("Maito", 2), off("ALENNUS", -0.5), off("Bonuskuponki", -1)];
+		expect(correctStoredLidlReceipt(text, stored).items.map((i) => [i.name, i.total])).toEqual([
+			["Maito", 1.5],
+			["Alennus: Bonuskuponki", -1],
+		]);
+		const large = [bought("Maito", 2), off("Bonuskuponki", -5)];
+		expect(correctStoredLidlReceipt("", large).items).toEqual(large);
+	});
+
+	test("a bottle refund takes none", () => {
+		const stored = [{ name: "Panttipalautus", total: -1, notes: [] }, off("Bonuskuponki", -0.1)];
+		expect(correctStoredLidlReceipt("", stored).items).toEqual(stored);
 	});
 });
 

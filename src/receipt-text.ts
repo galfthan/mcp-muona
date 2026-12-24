@@ -28,13 +28,14 @@ export const cents = (euros: number): number => Math.round(euros * 100) / 100;
 
 // A discount that belongs to no article. Named so that the purchase history takes
 // it for a discount, not a return.
+export const DISCOUNT_PREFIX = "Alennus: ";
 export const discountLine = (label: string, amount: number): ReceiptItem => ({
-	name: `Alennus: ${label}`,
+	name: `${DISCOUNT_PREFIX}${label}`,
 	total: amount,
 	notes: [],
 });
 
-const sumOf = (items: ReceiptItem[]): number =>
+export const sumOf = (items: ReceiptItem[]): number =>
 	cents(items.reduce((sum, item) => sum + item.total, 0));
 
 // Over the articles an offer covers, by what each cost; whole cents, the last

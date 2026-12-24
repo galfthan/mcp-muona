@@ -12,7 +12,7 @@ import { MAIN_ACCOUNT } from "../account.ts";
 import type { ReceiptSummary } from "../browser/s-etukortti.ts";
 import { RECEIPT_CHAINS, type ReceiptChain, S_GROUP_CHAIN } from "../chain.ts";
 import { logger } from "../logger.ts";
-import type { ParsedReceipt } from "../receipt-text.ts";
+import type { ParsedReceipt, ReceiptItem } from "../receipt-text.ts";
 import { migrate } from "./schema.ts";
 
 // Detail parsing matches the API total exactly in practice; this just allows
@@ -323,13 +323,23 @@ export function idsMissingDetail(receiptIds: string[], firstSeenSince: Date): Se
 	return new Set(receiptIds.filter((id) => settled.get(id, since) === null));
 }
 
-// Re-runs a chain's parser over its receipts that already have raw text (Lidl has
-// none that could: its parser reads the markup, which is not stored) and rewrites
-// its items and parser_ok. Used after parser improvements so stored history
+const toReceiptItem = (item: StoredReceiptItem): ReceiptItem => ({
+	name: item.name,
+	total: item.total,
+	...(item.quantity === null ? {} : { quantity: item.quantity }),
+	...(item.unit === null ? {} : { unit: item.unit }),
+	...(item.unitPrice === null ? {} : { unitPrice: item.unitPrice }),
+	...(item.discount === null ? {} : { discount: item.discount }),
+	notes: item.notes,
+});
+
+// Re-runs a chain's parser over its receipts that already have raw text and
+// rewrites its items and parser_ok. The parser is also given the stored items:
+// Lidl's reads markup, which is not stored, so it can only correct those. Used after parser improvements so stored history
 // benefits without re-fetching from the API. The parser is injected to keep
 // this module free of a dependency on receipt-text.
 export function reparseStored(
-	parse: (rawText: string) => ParsedReceipt,
+	parse: (rawText: string, stored: ReceiptItem[]) => ParsedReceipt,
 	chain: ReceiptChain = S_GROUP_CHAIN,
 ): {
 	reparsed: number;
@@ -343,7 +353,8 @@ export function reparseStored(
 
 	let parserOk = 0;
 	for (const row of parsed) {
-		const result = parse(row.raw_text);
+		const stored = getReceipt(row.receipt_id)?.items ?? [];
+		const result = parse(row.raw_text, stored.map(toReceiptItem));
 		saveReceiptDetail(row.receipt_id, row.raw_text, result);
 		if (getReceipt(row.receipt_id)?.parserOk) parserOk++;
 	}

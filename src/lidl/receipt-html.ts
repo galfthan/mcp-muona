@@ -5,8 +5,18 @@
 // The amounts come from the spans' data attributes. The printed text is cut to
 // the paper's width and is only used where there is no attribute.
 
-import { cents, discountLine, type ParsedReceipt, type ReceiptItem } from "../receipt-text.ts";
+import {
+	cents,
+	DISCOUNT_PREFIX,
+	discountLine,
+	type ParsedReceipt,
+	type ReceiptItem,
+	sumOf,
+} from "../receipt-text.ts";
 import { type HtmlToken, plainText, tokenize } from "./html.ts";
+
+// Raise this when stored receipts are to be corrected again (see store/reparse.ts).
+export const LIDL_PARSER_VERSION = 1;
 
 export type LidlReceiptText = { rawText: string; parsed: ParsedReceipt };
 
@@ -97,15 +107,20 @@ function continues(span: Span, article: Article | null): boolean {
 }
 
 // A whole-receipt discount can exceed the article it is printed under.
-function addDiscount(items: ReceiptItem[], article: Article | null, label: string, amount: number) {
-	const total = article ? cents(article.item.total + amount) : amount;
-	if (article === null || (article.item.total >= 0 && total < 0)) {
+function addDiscount(
+	items: ReceiptItem[],
+	item: ReceiptItem | null,
+	label: string,
+	amount: number,
+) {
+	const total = item ? cents(item.total + amount) : amount;
+	if (item === null || (item.total >= 0 && total < 0)) {
 		items.push(discountLine(label, amount));
 		return;
 	}
-	article.item.total = total;
-	article.item.discount = cents((article.item.discount ?? 0) + amount);
-	if (label !== "") article.item.notes.push(label);
+	item.total = total;
+	item.discount = cents((item.discount ?? 0) + amount);
+	if (label !== "") item.notes.push(label);
 }
 
 function parseItems(spans: Span[]): { items: ReceiptItem[]; unparsedLines: string[] } {
@@ -119,15 +134,23 @@ function parseItems(spans: Span[]): { items: ReceiptItem[]; unparsedLines: strin
 		// Blank, or only the currency above the prices.
 		if (!/[\p{L}\d]/u.test(texts.join(""))) return;
 		const [only = ""] = texts;
-		if (SUBTOTAL.test(only)) return;
-		// Bottles returned, and coupons off the whole receipt after the subtotal:
-		// neither belongs to the article above.
+		// What comes after the subtotal is off the whole receipt.
+		if (SUBTOTAL.test(only)) {
+			article = null;
+			return;
+		}
+		// Bottles returned, coupons after the subtotal, and on receipts before spring
+		// 2025 every discount, under its article.
 		const printed = texts.length === 1 ? PRINTED_LINE.exec(only) : null;
 		const taken = parseAmount(printed?.[2] ?? "");
 		if (printed && taken !== null && taken < 0) {
 			const name = (printed[1] ?? "").trim();
-			if (DEPOSIT_REFUND.test(name)) items.push({ name, total: taken, notes: [] });
-			else addDiscount(items, null, name, taken);
+			if (DEPOSIT_REFUND.test(name)) {
+				items.push({ name, total: taken, notes: [] });
+				article = null;
+			} else {
+				addDiscount(items, article?.item ?? null, name, taken);
+			}
 			return;
 		}
 		if (texts.length === 1 && QUANTITY_LINE.test(only)) return;
@@ -137,7 +160,7 @@ function parseItems(spans: Span[]): { items: ReceiptItem[]; unparsedLines: strin
 		// Older receipts mark a discount only by its bold print and its minus.
 		const looksLikeOne = parts.some(({ classes }) => classes.includes("css_bold"));
 		if (amount !== null && (isDiscount || (looksLikeOne && amount < 0))) {
-			addDiscount(items, article, label, amount);
+			addDiscount(items, article?.item ?? null, label, amount);
 		} else {
 			unparsedLines.push(texts.join(" "));
 		}
@@ -168,10 +191,48 @@ export function parseLidlReceipt(html: string): LidlReceiptText {
 	const tokens = tokenize(html);
 	const rawText = plainText(tokens);
 	const { items, unparsedLines } = parseItems(listSpans(tokens));
-	const total = items.length === 0 ? null : cents(items.reduce((sum, i) => sum + i.total, 0));
+	const total = items.length === 0 ? null : sumOf(items);
 	const storeHeader = rawText.split("\n").find((line) => line.trim() !== "");
 	return {
 		rawText,
 		parsed: { items, total, storeHeader: storeHeader?.trim() ?? null, unparsedLines },
 	};
+}
+
+// From the first subtotal or total on, a negative line is off the whole receipt.
+function countReceiptDiscounts(rawText: string): number {
+	const lines = rawText.split("\n").map((line) => line.trim());
+	const end = lines.findIndex((line) => SUBTOTAL.test(line) || /^YHTEENS[ÄäA]/i.test(line));
+	if (end < 0) return 0;
+	return lines.slice(end).filter((line) => {
+		const [, name = "", amount = ""] = PRINTED_LINE.exec(line) ?? [];
+		return (parseAmount(amount) ?? 0) < 0 && !DEPOSIT_REFUND.test(name);
+	}).length;
+}
+
+// For receipts stored by a parser that kept the discounts of older receipts apart
+// from their articles. The markup is not stored and the text has the names cut, so
+// the stored items are corrected instead of being read again.
+export function correctStoredLidlReceipt(rawText: string, stored: ReceiptItem[]): ParsedReceipt {
+	const isDiscount = ({ name, total }: ReceiptItem) =>
+		name.startsWith(DISCOUNT_PREFIX) && total < 0;
+	const ofArticles = stored.filter(isDiscount).length - countReceiptDiscounts(rawText);
+	const items: ReceiptItem[] = [];
+	let article: ReceiptItem | null = null;
+	let seen = 0;
+	for (const item of stored) {
+		if (!isDiscount(item)) {
+			// Only articles have a quantity; a bottle refund has none.
+			const copy = { ...item, notes: [...item.notes] };
+			article = copy.quantity === undefined ? null : copy;
+			items.push(copy);
+			continue;
+		}
+		seen += 1;
+		const label = item.name.slice(DISCOUNT_PREFIX.length);
+		addDiscount(items, seen <= ofArticles ? article : null, label, item.total);
+	}
+	const total = items.length === 0 ? null : sumOf(items);
+	const storeHeader = rawText.split("\n").find((line) => line.trim() !== "");
+	return { items, total, storeHeader: storeHeader?.trim() ?? null, unparsedLines: [] };
 }

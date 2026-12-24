@@ -60,3 +60,32 @@ test("corrects receipts an older parser stored, once", () => {
 
 	expect(reparseAfterUpdate()).toBe(false);
 });
+
+test("moves the discounts of stored Lidl receipts into their articles", () => {
+	const receiptId = "lidl-T1";
+	upsertReceiptSummary(
+		{
+			receiptId,
+			placeOfBusinessCode: "",
+			placeOfBusinessName: "Lidl Testilä",
+			transactionStart: "2026-07-01T10:00:00+03:00",
+			totalAmount: 1.5,
+		},
+		"main",
+		"lidl",
+	);
+	saveReceiptDetail(receiptId, "Lidl Testilä\nYHTEENSÄ   1,50", {
+		items: [
+			{ name: "Maito", total: 2, quantity: 1, unit: "KPL", unitPrice: 2, notes: [] },
+			{ name: "Alennus: ALENNUS 25%", total: -0.5, notes: [] },
+		],
+		total: 1.5,
+		storeHeader: null,
+		unparsedLines: [],
+	});
+	expect(reparseAfterUpdate()).toBe(true);
+	expect(getReceipt(receiptId)).toMatchObject({
+		parserOk: true,
+		items: [{ name: "Maito", total: 1.5, discount: -0.5, notes: ["ALENNUS 25%"] }],
+	});
+});

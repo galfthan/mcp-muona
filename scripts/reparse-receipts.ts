@@ -5,21 +5,19 @@
 //
 // Usage: bun run reparse
 
-import { K_GROUP_CHAIN } from "../src/chain.ts";
-import { parseStoredKReceipt } from "../src/k-group/receipt-text.ts";
 import { logger } from "../src/logger.ts";
-import { parseReceiptText } from "../src/receipt-text.ts";
 import { closeDb, getStats, reparseStored } from "../src/store/receipts-db.ts";
+import { STORED_PARSERS } from "../src/store/reparse.ts";
 
 const say = (msg: string) => process.stdout.write(`${msg}\n`);
 
 logger.info("Re-parsing stored receipts");
-const result = reparseStored(parseReceiptText);
-const kGroup = reparseStored(parseStoredKReceipt, K_GROUP_CHAIN);
+const results = STORED_PARSERS.map(({ parse, chain }) => reparseStored(parse, chain));
+const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 const stats = getStats();
 
-say(`Re-parsed: ${result.reparsed + kGroup.reparsed}`);
-say(`Parser OK: ${result.parserOk + kGroup.parserOk}`);
+say(`Re-parsed: ${sum(results.map((r) => r.reparsed))}`);
+say(`Parser OK: ${sum(results.map((r) => r.parserOk))}`);
 say(`Parser mismatches (by receipt total): ${stats.parserMismatchCount}`);
 say(`Receipts in DB: ${stats.receiptCount}, items: ${stats.itemCount}`);
 
