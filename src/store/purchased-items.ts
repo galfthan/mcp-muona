@@ -4,6 +4,12 @@
 import * as z from "zod/v4";
 import { RECEIPT_CHAINS, type ReceiptChain } from "../chain.ts";
 import { finnishDay, shiftDate } from "../date-range.ts";
+import {
+	categoryKey,
+	type ProductCategory,
+	readCategories,
+	UNKNOWN_CATEGORY,
+} from "./categories.ts";
 import { getDb } from "./receipts-db.ts";
 
 export type PeriodQuery = {
@@ -22,6 +28,8 @@ export type PurchasedLine = {
 	store: string;
 	// product, fuel, car_wash, deposit, delivery, packaging, fee or discount.
 	kind: string;
+	// Only a product has one.
+	category: ProductCategory | null;
 	name: string;
 	quantity: number | null;
 	unit: string | null;
@@ -43,6 +51,7 @@ export type PurchasesInPeriod = {
 
 export type ProductTotal = {
 	name: string;
+	category: ProductCategory;
 	chain: ReceiptChain;
 	times: number;
 	weeks: number;
@@ -75,6 +84,7 @@ const LineRowSchema = z.object({
 		.transform((raw) => (raw === null ? [] : z.array(z.string()).parse(JSON.parse(raw)))),
 });
 type LineRow = z.infer<typeof LineRowSchema>;
+type PrintedLine = Omit<LineRow, "receipt_id">;
 
 const cents = (euros: number): number => Math.round(euros * 100) / 100;
 export const sumEuros = (amounts: number[]): number =>
@@ -111,7 +121,7 @@ function isCarWash(name: string, store: string): boolean {
 // A printed receipt does not say what a line is. Fuel is known by its unit, and
 // car washes, deposits, web shop charges and discounts by their wording; any other
 // negative line is a returned product.
-function kindOf(row: LineRow, store: string): string {
+function kindOf(row: PrintedLine, store: string): string {
 	if (row.unit !== null && FUEL_UNIT.test(row.unit)) return "fuel";
 	if (isCarWash(row.name, store)) return "car_wash";
 	if (DEPOSIT.test(row.name)) return "deposit";
@@ -126,7 +136,7 @@ const MULTI_BUY = /^TASAERÄ(?:\s+(\d+)\s*KPL)?/i;
 // not explain what was paid, one line is named after the offer ("TASAERÄ 2 KPL /
 // 3,00 €"), and what was bought is in its notes. One product gets its own name; several share a
 // price that cannot be divided, so they stay together under all their names.
-function namedAfterProducts(row: LineRow): Pick<LineRow, "name" | "quantity" | "unit"> {
+function namedAfterProducts(row: PrintedLine): Pick<PrintedLine, "name" | "quantity" | "unit"> {
 	const offer = MULTI_BUY.exec(row.name);
 	const printed = row.notes
 		.filter((note) => !DISCOUNT.test(note))
@@ -143,9 +153,17 @@ function namedAfterProducts(row: LineRow): Pick<LineRow, "name" | "quantity" | "
 		: { name: only, quantity: row.quantity, unit: row.unit };
 }
 
-function toLine(row: LineRow, purchase: PurchaseRow): PurchasedLine {
+// The name a printed line's category goes by, null when it is no product.
+export function productNameOf(row: PrintedLine, store: string): string | null {
+	return kindOf(row, store) === "product" ? namedAfterProducts(row).name : null;
+}
+
+type Categories = ReturnType<typeof readCategories>;
+
+function toLine(row: LineRow, purchase: PurchaseRow, categories: Categories): PurchasedLine {
 	const kind = kindOf(row, purchase.place_of_business_name);
 	const { name, quantity, unit } = namedAfterProducts(row);
+	const category = categories.get(categoryKey(name)) ?? UNKNOWN_CATEGORY;
 	// A line without a quantity is one piece.
 	const amount = kind === "product" ? (quantity ?? 1) : quantity;
 	return {
@@ -155,6 +173,7 @@ function toLine(row: LineRow, purchase: PurchaseRow): PurchasedLine {
 		account: purchase.account,
 		store: purchase.place_of_business_name,
 		kind,
+		category: kind === "product" ? category : null,
 		name,
 		quantity: amount !== null && row.total < 0 ? -Math.abs(amount) : amount,
 		unit: amount === null ? null : (unit?.toUpperCase() ?? "KPL"),
@@ -199,6 +218,7 @@ export function readPurchases(query: PeriodQuery): PurchasesInPeriod {
 		});
 	const missing = purchases.filter((row) => row.detail_fetched_at === null);
 	const byId = new Map(purchases.map((row) => [row.receipt_id, row]));
+	const categories = readCategories();
 	const lines = getDb()
 		.query(
 			`SELECT ri.* FROM receipt_items ri JOIN receipts r ON r.receipt_id = ri.receipt_id
@@ -208,7 +228,7 @@ export function readPurchases(query: PeriodQuery): PurchasesInPeriod {
 		.flatMap((raw) => {
 			const row = LineRowSchema.parse(raw);
 			const purchase = byId.get(row.receipt_id);
-			return purchase ? [toLine(row, purchase)] : [];
+			return purchase ? [toLine(row, purchase, categories)] : [];
 		});
 	const mismatches = mismatchesOf(purchases, lines);
 	const days = purchases.map((row) => finnishDay(row.transaction_start)).sort();
@@ -224,6 +244,32 @@ export function readPurchases(query: PeriodQuery): PurchasesInPeriod {
 		mismatched: { count: mismatches.length, difference: sumEuros(mismatches) },
 		lines,
 	};
+}
+
+export type CategoryTotal = {
+	category: ProductCategory;
+	// Different names, counted per chain like the products.
+	products: number;
+	total: number;
+};
+
+// Of the products alone, so the totals add up to theirs. The largest first.
+export function totalsPerCategory(lines: PurchasedLine[]): CategoryTotal[] {
+	const groups = new Map<ProductCategory, { names: Set<string>; totals: number[] }>();
+	for (const { category, chain, name, total } of lines) {
+		if (category === null) continue;
+		const group = groups.get(category) ?? { names: new Set(), totals: [] };
+		group.names.add(`${chain} ${name}`);
+		group.totals.push(total);
+		groups.set(category, group);
+	}
+	return [...groups]
+		.map(([category, { names, totals }]) => ({
+			category,
+			products: names.size,
+			total: sumEuros(totals),
+		}))
+		.sort((a, b) => b.total - a.total);
 }
 
 // The Monday of a day's week.
@@ -247,7 +293,10 @@ export function totalsPerProduct(lines: PurchasedLine[]): ProductTotal[] {
 		.sort((a, b) => b.times - a.times || b.total - a.total || (a.name < b.name ? -1 : 1));
 }
 
-function productTotal({ name, chain }: PurchasedLine, group: PurchasedLine[]): ProductTotal {
+function productTotal(
+	{ name, chain, category }: PurchasedLine,
+	group: PurchasedLine[],
+): ProductTotal {
 	const bought = group.filter(({ total }) => total >= 0);
 	// A return lowers the sums but is no time the product was bought; one bought
 	// before the period leaves only itself to date the row by.
@@ -259,6 +308,7 @@ function productTotal({ name, chain }: PurchasedLine, group: PurchasedLine[]): P
 	}
 	return {
 		name,
+		category: category ?? UNKNOWN_CATEGORY,
 		chain,
 		times: new Set(bought.map(({ receiptId }) => receiptId)).size,
 		weeks: new Set(bought.map(({ date }) => weekOf(date))).size,

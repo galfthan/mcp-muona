@@ -208,6 +208,7 @@ describe("totals per product", () => {
 		storeReceipt("d", "2026-08-20T10:00:00+03:00", 0, ["LEIPÄ    -1,00", "SUOLA    1,00"]);
 		expect(totalsPerProduct(readPurchases(august).lines)[0]).toEqual({
 			name: "LEIPÄ",
+			category: "unknown",
 			chain: "s-ryhma",
 			times: 3,
 			weeks: 2,

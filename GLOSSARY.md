@@ -17,6 +17,14 @@ _Avoid_: "store" for it; that is one shop.
 There is no K-ryhmä login or sync: only what the user shares is known.
 _Avoid_: "K-Ruoka receipts"; K-Ruoka is the web store of the product search.
 
+**Kind** — what a line of a receipt is: `product`, `deposit`, `fuel`, `fee` and so on.
+Worked out from the line each time it is read.
+
+**Category** — what goods a product is (`dairy_eggs`, `household`, ...), and through it
+whether it is food. Stored once per product name; only lines of the kind `product` have one.
+`unknown` when nobody has decided it.
+_Avoid_: "kind" for it.
+
 **Stored under** — the account a purchase belongs to in the database: the first
 one whose sync listed it. It never changes afterwards.
 

@@ -7,7 +7,7 @@ import { MAIN_ACCOUNT } from "../account.ts";
 import { S_GROUP_CHAIN } from "../chain.ts";
 import { logger } from "../logger.ts";
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const VersionSchema = z.object({ user_version: z.number() });
 const ColumnsSchema = z.array(z.object({ name: z.string() }));
@@ -68,6 +68,19 @@ function migrateToVersion3(db: Database): void {
 	db.exec(`ALTER TABLE receipts ADD COLUMN chain TEXT NOT NULL DEFAULT '${S_GROUP_CHAIN}';`);
 }
 
+// Version 4: what goods each product name is, see categories.ts. `name` is its
+// categoryKey, not always as printed.
+function migrateToVersion4(db: Database): void {
+	db.exec(`
+		CREATE TABLE IF NOT EXISTS product_categories (
+			name TEXT PRIMARY KEY,
+			category TEXT NOT NULL,
+			source TEXT NOT NULL CHECK (source IN ('model', 'user')),
+			updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+		);
+	`);
+}
+
 // All or nothing: a failure leaves the file as it was, at its old version.
 // IMMEDIATE takes the write lock before the version is read, so the server and
 // a script opening the same file cannot both migrate it.
@@ -84,6 +97,7 @@ export function migrate(db: Database): void {
 		createVersion1(db);
 		migrateToVersion2(db);
 		migrateToVersion3(db);
+		migrateToVersion4(db);
 		db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 		logger.info({ from, to: SCHEMA_VERSION }, "Purchase database schema migrated");
 	});

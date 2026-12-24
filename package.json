@@ -13,6 +13,7 @@
 		"login": "bun run scripts/s-etukortti-login.ts",
 		"sync": "bun run scripts/sync-receipts.ts",
 		"reparse": "bun run scripts/reparse-receipts.ts",
+		"categories": "bun run scripts/product-categories.ts",
 		"test": "bun test",
 		"test:e2e": "bun test ./e2e/smoke.test.ts",
 		"check": "bunx biome check --write . && bun run scripts/check-dividers.ts",
