@@ -114,6 +114,12 @@ describe("saveReceiptDetail", () => {
 		expect(receipt?.parsedTotal).toBe(1.56);
 	});
 
+	test("marks parser_ok false when the total is right but the items do not add up", () => {
+		upsertReceiptSummary(summary());
+		saveReceiptDetail("123456_1", "raw text", { ...MISMATCHED_PARSED, total: 15.56 });
+		expect(getReceipt("123456_1")).toMatchObject({ parserOk: false, parsedTotal: 15.56 });
+	});
+
 	test("marks parser_ok false when the parser found no total at all", () => {
 		upsertReceiptSummary(summary());
 		saveReceiptDetail("123456_1", "raw text", { ...MISMATCHED_PARSED, total: null });

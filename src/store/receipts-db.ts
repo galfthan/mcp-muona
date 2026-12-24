@@ -12,12 +12,20 @@ import { MAIN_ACCOUNT } from "../account.ts";
 import type { ReceiptSummary } from "../browser/s-etukortti.ts";
 import { RECEIPT_CHAINS, type ReceiptChain, S_GROUP_CHAIN } from "../chain.ts";
 import { logger } from "../logger.ts";
-import type { ParsedReceipt, ReceiptItem } from "../receipt-text.ts";
+import { type ParsedReceipt, type ReceiptItem, sumOf } from "../receipt-text.ts";
 import { migrate } from "./schema.ts";
 
 // Detail parsing matches the API total exactly in practice; this just allows
 // for float rounding noise, not for genuine parser drift.
 const PARSER_MATCH_TOLERANCE = 0.005;
+
+// Both the total the parser read and the items: a printed total that is right says
+// nothing of a line misread above it.
+export function matchesTotal({ items, total }: ParsedReceipt, totalAmount: number): boolean {
+	return [total, sumOf(items)].every(
+		(sum) => sum !== null && Math.abs(sum - totalAmount) < PARSER_MATCH_TOLERANCE,
+	);
+}
 
 export interface StoredReceiptItem {
 	lineNo: number;
@@ -231,8 +239,7 @@ export function saveReceiptDetail(receiptId: string, rawText: string, parsed: Pa
 	}
 	const totalAmount = z.object({ total_amount: z.number() }).parse(existing).total_amount;
 
-	const parserOk =
-		parsed.total !== null && Math.abs(parsed.total - totalAmount) < PARSER_MATCH_TOLERANCE ? 1 : 0;
+	const parserOk = matchesTotal(parsed, totalAmount) ? 1 : 0;
 
 	const save = instance.transaction(() => {
 		instance.query("DELETE FROM receipt_items WHERE receipt_id = ?").run(receiptId);
@@ -337,7 +344,7 @@ const toReceiptItem = (item: StoredReceiptItem): ReceiptItem => ({
 // rewrites its items and parser_ok. The parser is also given the stored items:
 // Lidl's reads markup, which is not stored, so it can only correct those. Used after parser improvements so stored history
 // benefits without re-fetching from the API. The parser is injected to keep
-// this module free of a dependency on receipt-text.
+// this module free of a dependency on each chain's.
 export function reparseStored(
 	parse: (rawText: string, stored: ReceiptItem[]) => ParsedReceipt,
 	chain: ReceiptChain = S_GROUP_CHAIN,

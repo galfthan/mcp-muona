@@ -39,7 +39,8 @@ function report(summary: Omit<SyncSummary, "months">): void {
 	say(`Parser mismatches: ${summary.parserMismatches.length}`);
 	for (const mismatch of summary.parserMismatches) {
 		say(
-			`  - ${mismatch.receiptId}: api=${mismatch.apiTotal} parsed=${mismatch.parsedTotal ?? "null"}`,
+			`  - ${mismatch.receiptId}: api=${mismatch.apiTotal} parsed=${mismatch.parsedTotal ?? "null"}` +
+				(mismatch.itemsTotal === undefined ? "" : ` items=${mismatch.itemsTotal}`),
 		);
 	}
 	say(`Errors: ${summary.errors.length}`);

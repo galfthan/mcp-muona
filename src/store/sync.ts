@@ -10,9 +10,10 @@ import type { ReceiptDetail, ReceiptSummary } from "../browser/s-etukortti.ts";
 import * as sEtukortti from "../browser/s-etukortti.ts";
 import { helsinkiTodayDate } from "../date-range.ts";
 import { logger } from "../logger.ts";
-import { parseReceiptText } from "../receipt-text.ts";
+import { parseReceiptText, sumOf } from "../receipt-text.ts";
 import {
 	listReceiptsMissingDetail,
+	matchesTotal,
 	saveReceiptDetail,
 	upsertReceiptSummary,
 } from "./receipts-db.ts";
@@ -27,6 +28,8 @@ export const SyncSummarySchema = z.object({
 			receiptId: z.string(),
 			apiTotal: z.number(),
 			parsedTotal: z.number().nullable(),
+			// Where parsedTotal is the printed one, not the items' sum.
+			itemsTotal: z.number().optional(),
 		}),
 	),
 	errors: z.array(z.object({ receiptId: z.string(), message: z.string() })),
@@ -107,7 +110,6 @@ function monthChunks(startDate: string, endDate: string): MonthChunk[] {
 	return chunks;
 }
 
-const PARSER_MATCH_TOLERANCE = 0.005;
 export const DETAIL_RETRY_MS = 14 * 24 * 60 * 60 * 1000;
 
 export async function syncReceipts(options: SyncOptions): Promise<SyncSummary> {
@@ -164,14 +166,12 @@ export async function syncReceipts(options: SyncOptions): Promise<SyncSummary> {
 			saveReceiptDetail(receiptId, detail.receiptData, parsed);
 			detailsFetched += 1;
 
-			const mismatch =
-				parsed.total === null ||
-				Math.abs(parsed.total - detail.totalAmount) >= PARSER_MATCH_TOLERANCE;
-			if (mismatch) {
+			if (!matchesTotal(parsed, detail.totalAmount)) {
 				parserMismatches.push({
 					receiptId,
 					apiTotal: detail.totalAmount,
 					parsedTotal: parsed.total,
+					itemsTotal: sumOf(parsed.items),
 				});
 			}
 		} catch (error) {

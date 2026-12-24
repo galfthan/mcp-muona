@@ -29,14 +29,15 @@ afterEach(() => {
 // Realistic S-market POS printout text, modeled on the fixture in
 // src/receipt-text.test.ts (starred item lines, weighed item, YHTEENSÄ total).
 function receiptText(total: number): string {
+	const printed = (euros: number) => euros.toFixed(2).replace(".", ",");
 	return [
 		"   S-MARKET TESTILÄ",
 		"------------------------------------------",
 		"*BANAANI CHIQUITA                     1,56 *",
 		"  0,784 KG          1,99 €/KG",
-		`*MAITO KEVYT                           ${total.toFixed(2).replace(".", ",")} *`,
+		`*MAITO KEVYT                           ${printed(total - 1.56)} *`,
 		"------------------------------------------",
-		`YHTEENSÄ                            ${total.toFixed(2).replace(".", ",")}`,
+		`YHTEENSÄ                            ${printed(total)}`,
 	].join("\n");
 }
 
@@ -144,7 +145,7 @@ describe("syncReceipts", () => {
 		});
 
 		expect(result.parserMismatches).toEqual([
-			{ receiptId: "123456_9", apiTotal: 999.99, parsedTotal: 3.98 },
+			{ receiptId: "123456_9", apiTotal: 999.99, parsedTotal: 3.98, itemsTotal: 3.98 },
 		]);
 		expect(getReceipt("123456_9")?.parserOk).toBe(false);
 	});

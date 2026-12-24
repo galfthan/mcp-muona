@@ -162,9 +162,7 @@ function toLine(row: LineRow, purchase: PurchaseRow): PurchasedLine {
 	};
 }
 
-// The lines' excess over the total of each purchase where they differ. The
-// stored parser_ok compares only the printed total, so the lines are added up
-// here.
+// The lines' excess over the total of each purchase where they differ.
 function mismatchesOf(purchases: PurchaseRow[], lines: PurchasedLine[]): number[] {
 	const sums = new Map<string, number>();
 	for (const { receiptId, total } of lines) {
