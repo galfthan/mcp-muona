@@ -126,11 +126,20 @@ describe("get_purchased_items", () => {
 			productsTotal: 6.61,
 			otherLines: { deposit: { lines: 1, total: -0.6 }, delivery: { lines: 1, total: 8.9 } },
 			matchingRows: 3,
-			columns: ["name", "times", "weeks", "quantities", "total", "firstDate", "lastDate"],
+			columns: [
+				"name",
+				"times",
+				"weeks",
+				"quantities",
+				"total",
+				"firstDate",
+				"lastDate",
+				"category",
+			],
 			rows: [
-				["LEIPÄ", 2, 2, { KPL: 3 }, 4.05, "2026-08-03", "2026-08-12"],
-				["BANAANI", 1, 1, { KG: 0.784 }, 1.56, "2026-08-03", "2026-08-03"],
-				["MAITO", 1, 1, { KPL: 1 }, 1, "2026-08-20", "2026-08-20"],
+				["LEIPÄ", 2, 2, { KPL: 3 }, 4.05, "2026-08-03", "2026-08-12", "unknown"],
+				["BANAANI", 1, 1, { KG: 0.784 }, 1.56, "2026-08-03", "2026-08-03", "unknown"],
+				["MAITO", 1, 1, { KPL: 1 }, 1, "2026-08-20", "2026-08-20", "unknown"],
 			],
 		});
 		expect(result.notShown).toBeUndefined();
@@ -148,6 +157,7 @@ describe("get_purchased_items", () => {
 			1,
 			"KPL",
 			1.35,
+			"unknown",
 		]);
 		expect(lines.matchingRows).toBe(7);
 		expect(sum(lines.column("total"))).toBeCloseTo(lines.purchasesTotal, 2);

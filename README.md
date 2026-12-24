@@ -111,7 +111,8 @@ kept out of unencrypted backups (`chmod 700`).
 - **share_shopping_list / claim_shared_shopping_list** — move lists between the phone and Muona with share links (`https://s-ostoslista.fi/liity/<id>`); see [S-ostoslista lists and sharing](#s-ostoslista-lists-and-sharing).
 - **sync_receipts** — Downloads S-Etukortti and Lidl receipts, and imports K-ryhmä's PDFs, into the local SQLite purchase-history database (`data/receipts.sqlite`, `MUONA_DB_PATH`).
 - **search_purchases** — Searches the local purchase history by item name, date range, store, chain and account (no network).
-- **get_purchased_items** — Everything bought between two dates in one call, from the local purchase history (no network): one row per product (times and weeks bought, quantity, total, first and last date) or every line, for one account or all. Up to 1,000 rows at a time; it always says what is left out.
+- **get_purchased_items** — Everything bought between two dates in one call, from the local purchase history (no network): one row per product (times and weeks bought, quantity, total, first and last date) or every line, for one account or all. Up to 1,000 rows at a time; it always says what is left out. `foodTotals` and `byCategory` split the products' total into food, not food and not yet categorised.
+- **get_uncategorised_products / set_product_categories** — Which products have no category yet, and setting or correcting them; see "Product categories" below.
 - **get_open_orders** — Online orders from s-kaupat.fi that are neither delivered nor cancelled, asked live: store, when ordered and last changed, delivery day and window, status, lines, fees and discounts, total, and whether and until when the order can still be changed or cancelled. See [S-kaupat orders and delivery times](#s-kaupat-orders-and-delivery-times).
 - **get_delivery_slots** — Delivery times on offer at s-kaupat.fi for a postal code, or pickup times of a store: day, window, price, last moment to order and to change. No login needed; reserves nothing.
 - **purchase_history_stats** — Local history coverage: receipt/item counts, date range, totals, also per account and chain.
@@ -171,6 +172,25 @@ history to guess which coupons you have already used.
 and what only now and then. Fuel, car washes, deposits, web shop delivery, packaging and picking,
 and separate discounts are summed apart from the products, and a returned product lowers that product's
 sums. Receipts have no product ids, so products are joined only by the exact same name.
+
+**Product categories.** So that food can be told from detergent, clothes and the like, each product
+name has a category, kept in the purchase database apart from the receipts: `fruit_vegetables`,
+`meat_fish`, `dairy_eggs`, `bread`, `pantry`, `frozen_ready_meals`, `snacks_sweets`, `drinks` and
+`eating_out` are food; `alcohol`, `household`, `personal_care`, `baby_care`, `pets`, `clothes`,
+`home_leisure` and `other` are not. A later purchase with the same name has it at once. Muona does
+not decide categories and calls no language model for them. They come from outside, two ways:
+
+- *In a chat:* the agent asks `get_uncategorised_products` and answers with
+  `set_product_categories`. What you say yourself ("the candles are household") is stored as yours,
+  and no model's answer replaces it.
+- *From a program of your own:* `bun run categories list` prints the categories and the names nobody
+  has been asked about as JSON, and `bun run categories set` takes
+  `{"products": [{"name": "...", "category": "..."}]}` on stdin. `unknown` is accepted there for a name
+  that cannot be told. `bun run categories sample 100` shows a random hundred to read through.
+
+What has no category is counted as `unknown`, never as food. One name has one category: a name that
+means different things in two chains cannot be told apart. Fuel, deposits, fees and separate
+discounts have none.
 
 **Receipt parsing.** Each receipt's text is split into product lines and checked against
 the receipt total (the `parser_ok` column); grocery, fuel, car wash and EV-charging

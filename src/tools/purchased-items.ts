@@ -5,10 +5,17 @@ import { S_GROUP_CHAIN } from "../chain.ts";
 import { helsinkiTodayDate, shiftDate } from "../date-range.ts";
 import { importKReceipts } from "../k-group/import.ts";
 import {
+	CATEGORY_IDS,
+	isFood,
+	type ProductCategory,
+	UNKNOWN_CATEGORY,
+} from "../store/categories.ts";
+import {
 	type PurchasedLine,
 	type PurchasesInPeriod,
 	readPurchases,
 	sumEuros,
+	totalsPerCategory,
 	totalsPerProduct,
 	weekOf,
 } from "../store/purchased-items.ts";
@@ -28,9 +35,31 @@ const DATE = z
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
 
-const PRODUCT_COLUMNS = ["name", "times", "weeks", "quantities", "total", "firstDate", "lastDate"];
+const PRODUCT_COLUMNS = [
+	"name",
+	"times",
+	"weeks",
+	"quantities",
+	"total",
+	"firstDate",
+	"lastDate",
+	"category",
+];
 
-const LINE_COLUMNS = ["date", "receiptId", "store", "kind", "name", "quantity", "unit", "total"];
+const LINE_COLUMNS = [
+	"date",
+	"receiptId",
+	"store",
+	"kind",
+	"name",
+	"quantity",
+	"unit",
+	"total",
+	"category",
+];
+
+const CATEGORY_FILTERS = ["food", "not_food", UNKNOWN_CATEGORY, ...CATEGORY_IDS] as const;
+type CategoryFilter = (typeof CATEGORY_FILTERS)[number];
 
 export function registerPurchasedItemsTool(server: McpServer): void {
 	server.registerTool(
@@ -60,6 +89,14 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 				"sums, not `times`. A multi-buy's (TASAERÄ, KAMPANJA) products have their own rows, " +
 				"its discount shared between them; where the receipt gives no prices for them, one row " +
 				"has all their names.\n" +
+				"Each product has a `category`. `foodTotals` splits `productsTotal` into `food`, `notFood` " +
+				"(detergent, clothes, alcohol, ...) and `unknown`, products nobody has categorised yet: use " +
+				"it for what was spent on food, and say how much is unknown. `byCategory` has the same per " +
+				"category. Meals in restaurants and cafés are food too, as `eating_out`: leave them out when " +
+				"asked about groceries from the shop. Separate discounts and deposits belong to no " +
+				"category. `category` picks the rows; the figures before them stay those of everything. " +
+				"get_uncategorised_products lists the unknown ones, set_product_categories sets or corrects " +
+				"a category.\n" +
 				"`purchasesWithoutLines` are in `purchasesTotal` but their items are not known yet; " +
 				"sync_receipts for that period may fetch them. `linesNotMatchingTotal` counts purchases " +
 				"whose lines do not add up to their total, and by how much in all." +
@@ -74,6 +111,10 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 					.enum(["products", "lines"])
 					.default("products")
 					.describe("One row per product (default), or every line"),
+				category: z
+					.enum(CATEGORY_FILTERS)
+					.optional()
+					.describe("Only products of this category, or all of food, not_food or unknown, as rows"),
 				...accountInput(ONLY_THIS_ACCOUNT),
 				...chainInput(ONLY_THIS_CHAIN),
 				limit: z
@@ -91,7 +132,7 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 					.describe("Rows to skip: `nextOffset` of the call before"),
 			}),
 		},
-		async ({ startDate, endDate: lastDay, view, account, chain, limit, offset }) =>
+		async ({ startDate, endDate: lastDay, view, category, account, chain, limit, offset }) =>
 			run("Error reading purchased items", async () => {
 				const endDate = lastDay ?? helsinkiTodayDate();
 				if (startDate > endDate) {
@@ -102,7 +143,8 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 				const only = findStoredAccount(account);
 				await importKReceipts();
 				const found = readPurchases({ startDate, endDate, account: only, chain });
-				const table = view === "lines" ? lineTable(found.lines) : productTable(found.lines);
+				const lines = category ? found.lines.filter(isIn(category)) : found.lines;
+				const table = view === "lines" ? lineTable(lines) : productTable(lines);
 				return okCompact({
 					startDate,
 					endDate,
@@ -111,6 +153,7 @@ export function registerPurchasedItemsTool(server: McpServer): void {
 					...(chain ? { chain } : {}),
 					...describePeriod(found),
 					view,
+					...(category ? { category } : {}),
 					...page(table.rows, limit, offset),
 					columns: table.columns,
 					rows: table.rows.slice(offset, offset + limit),
@@ -123,6 +166,15 @@ function weeksBetween(startDate: string, endDate: string): number {
 	return (Date.parse(weekOf(endDate)) - Date.parse(weekOf(startDate))) / (7 * 86_400_000) + 1;
 }
 
+const isIn =
+	(filter: CategoryFilter) =>
+	({ category }: PurchasedLine): boolean => {
+		if (category === null) return false;
+		if (filter === "food") return isFood(category) === true;
+		if (filter === "not_food") return isFood(category) === false;
+		return category === filter;
+	};
+
 function describePeriod(found: PurchasesInPeriod) {
 	const { withoutLines, mismatched, lines } = found;
 	const products = lines.filter(({ kind }) => kind === "product");
@@ -132,6 +184,7 @@ function describePeriod(found: PurchasesInPeriod) {
 		firstPurchase: found.firstDate,
 		lastPurchase: found.lastDate,
 		productsTotal: sumEuros(products.map(({ total }) => total)),
+		...categoryFigures(lines),
 		otherLines: otherLines(lines),
 		...(withoutLines.count > 0 ? { purchasesWithoutLines: withoutLines } : {}),
 		...(mismatched.count > 0 ? { linesNotMatchingTotal: mismatched } : {}),
@@ -142,6 +195,22 @@ function describePeriod(found: PurchasesInPeriod) {
 						"stored; sync_receipts with these dates fetches the period.",
 				}
 			: {}),
+	};
+}
+
+function categoryFigures(lines: PurchasedLine[]) {
+	const totals = totalsPerCategory(lines);
+	const sumWhere = (food: boolean | null) =>
+		sumEuros(totals.flatMap((t) => (isFood(t.category) === food ? [t.total] : [])));
+	const byCategory: Partial<
+		Record<ProductCategory, { food: boolean | null; products: number; total: number }>
+	> = {};
+	for (const { category, products, total } of totals) {
+		byCategory[category] = { food: isFood(category), products, total };
+	}
+	return {
+		foodTotals: { food: sumWhere(true), notFood: sumWhere(false), unknown: sumWhere(null) },
+		byCategory,
 	};
 }
 
@@ -168,6 +237,7 @@ function productTable(lines: PurchasedLine[]) {
 		p.total,
 		p.firstDate,
 		p.lastDate,
+		p.category,
 		...(chains ? [p.chain] : []),
 	]);
 	return { columns: chains ? [...PRODUCT_COLUMNS, "chain"] : PRODUCT_COLUMNS, rows };
@@ -185,6 +255,7 @@ function lineTable(lines: PurchasedLine[]) {
 		l.quantity,
 		l.unit,
 		l.total,
+		l.category,
 		...(several ? [accountField(l.account).account] : []),
 		...(chains ? [l.chain] : []),
 	]);

@@ -4,7 +4,9 @@ import { configuredAccounts, hasSeveralAccounts, selectAccounts } from "../accou
 import { LIDL_CHAIN } from "../chain.ts";
 import { defaultSyncRange, helsinkiTodayDate } from "../date-range.ts";
 import { importKReceipts } from "../k-group/import.ts";
+import { categoryKey, readCategories, UNKNOWN_CATEGORY } from "../store/categories.ts";
 import { syncLidlAccounts } from "../store/lidl-sync.ts";
+import { productNameOf } from "../store/purchased-items.ts";
 import {
 	getStats,
 	listStoredAccounts,
@@ -102,7 +104,8 @@ export function registerHistoryTools(server: McpServer): void {
 				"purchased items by name, date range, and/or store. For everything bought in a period or " +
 				"totals per product, use get_purchased_items. Use sync_receipts first if the database " +
 				"is empty or stale (see purchase_history_stats). Covers S-ryhmä, Lidl and K-ryhmä; " +
-				"`chain` says which each item is from." +
+				"`chain` says which each item is from. A product's `category` says what goods it is, " +
+				"`unknown` until somebody has categorised it (set_product_categories)." +
 				severalAccountsNote(),
 			inputSchema: z.object({
 				query: z.string().optional().describe("Case-insensitive substring match against item name"),
@@ -137,9 +140,19 @@ export function registerHistoryTools(server: McpServer): void {
 					chain,
 					limit,
 				});
+				const categories = readCategories();
 				return ok({
 					count: items.length,
-					items: items.map(({ account: key, ...item }) => ({ ...item, ...accountField(key) })),
+					items: items.map(({ account: key, ...item }) => {
+						const product = productNameOf(item, item.store);
+						return {
+							...item,
+							...(product === null
+								? {}
+								: { category: categories.get(categoryKey(product)) ?? UNKNOWN_CATEGORY }),
+							...accountField(key),
+						};
+					}),
 				});
 			}),
 	);
