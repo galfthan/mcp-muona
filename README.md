@@ -112,6 +112,7 @@ kept out of unencrypted backups (`chmod 700`).
 - **sync_receipts** — Downloads S-Etukortti and Lidl receipts, and imports K-ryhmä's PDFs, into the local SQLite purchase-history database (`data/receipts.sqlite`, `MUONA_DB_PATH`).
 - **search_purchases** — Searches the local purchase history by item name, date range, store, chain and account (no network).
 - **get_purchased_items** — Everything bought between two dates in one call, from the local purchase history (no network): one row per product (times and weeks bought, quantity, total, first and last date) or every line, for one account or all. Up to 1,000 rows at a time; it always says what is left out. `foodTotals` and `byCategory` split the products' total into food, not food and not yet categorised.
+- **get_often_bought / set_product_names** — What is bought again and again, with readable names in Finnish and Swedish, and correcting them; see "Product names" below.
 - **get_uncategorised_products / set_product_categories** — Which products have no category yet, and setting or correcting them; see "Product categories" below.
 - **get_open_orders** — Online orders from s-kaupat.fi that are neither delivered nor cancelled, asked live: store, when ordered and last changed, delivery day and window, status, lines, fees and discounts, total, and whether and until when the order can still be changed or cancelled. See [S-kaupat orders and delivery times](#s-kaupat-orders-and-delivery-times).
 - **get_delivery_slots** — Delivery times on offer at s-kaupat.fi for a postal code, or pickup times of a store: day, window, price, last moment to order and to change. No login needed; reserves nothing.
@@ -191,6 +192,13 @@ not decide categories and calls no language model for them. They come from outsi
 What has no category is counted as `unknown`, never as food. One name has one category: a name that
 means different things in two chains cannot be told apart. Fuel, deposits, fees and separate
 discounts have none.
+
+**Product names.** Receipts print names cut short, in Finnish or Swedish depending on the shop. Each printed
+name can have a readable name in both languages and, when it is certain, the S-group web shop's product (EAN and
+the shop's own name). `get_often_bought` counts the printed names of one product together by these. Muona decides
+none of them: `set_product_names` sets or corrects them in a chat, and `bun run names list | set | sample` is for a
+program of your own, as with the categories. `list` has only products bought at least three times in the last year.
+What you say yourself is never replaced by a model's answer.
 
 **Receipt parsing.** Each receipt's text is split into product lines and checked against
 the receipt total (the `parser_ok` column); grocery, fuel, car wash and EV-charging

@@ -91,6 +91,16 @@ describe("resolveItems", () => {
 		expect(item?.name).toBe(milk.name);
 	});
 
+	test("with the store's name apart, the list shows the caller's name", () => {
+		const input = { ean: milk.ean, storeName: milk.name, name: "Fettfri mjölk" };
+		expect(resolveItems([input], [milk]).productResolvedItems[0]?.name).toBe("Fettfri mjölk");
+		expect(resolveItems([input], [])).toEqual({
+			items: [{ name: "Fettfri mjölk" }],
+			productResolvedItems: [],
+			unresolvedEans: [],
+		});
+	});
+
 	test("defaults quantity to 1 and the unit to the product's price unit", () => {
 		const [item] = resolveItems([{ ean: milk.ean }], [milk]).productResolvedItems;
 		expect(item?.quantity).toBe(1);
@@ -161,6 +171,12 @@ describe("findOnList", () => {
 		const linked = { ...freeTextItem, products: [{ ean: milk.ean, quantity: 1 }] };
 		const result = findOnList(parsedList([linked]), [{ ean: milk.ean, name: milk.name }]);
 		expect(result.toAdd).toEqual([{ ean: milk.ean, name: milk.name }]);
+	});
+
+	test("an EAN with the caller's own name also matches the free text it became before", () => {
+		const input = { ean: milk.ean, storeName: milk.name, name: "Maito" };
+		expect(findOnList(parsedList([freeTextItem]), [input]).toAdd).toEqual([]);
+		expect(findOnList(parsedList([productItem]), [input]).toAdd).toEqual([]);
 	});
 
 	test("the same item twice in one call is refused", () => {

@@ -147,7 +147,7 @@ describe("migrate", () => {
 		const fresh = new Database(":memory:");
 		migrate(fresh);
 		const names = (db: Database) =>
-			["receipts", "receipt_items", "product_categories"].map((t) =>
+			["receipts", "receipt_items", "product_categories", "product_names"].map((t) =>
 				db.query(`PRAGMA table_info(${t})`).all(),
 			);
 		for (const version of [VERSION_1, VERSION_2]) {

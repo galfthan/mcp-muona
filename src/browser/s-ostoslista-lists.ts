@@ -25,6 +25,8 @@ export type Product = z.infer<typeof ProductSchema>;
 export type ItemInput = {
 	name?: string;
 	ean?: string;
+	// The store's name for the EAN when the list is to show `name` instead.
+	storeName?: string;
 	quantity?: number;
 	quantityUnit?: string;
 };
@@ -80,14 +82,16 @@ export function resolveItems(inputs: ItemInput[], products: Product[]): Resolved
 		if (input.ean) {
 			const product = byEan.get(input.ean);
 			if (!product?.id) {
-				result.unresolvedEans.push(input.ean);
+				// The caller has a name of its own for it, which stands without the product.
+				if (input.storeName && input.name) result.items.push({ name: input.name });
+				else result.unresolvedEans.push(input.ean);
 				continue;
 			}
 			result.productResolvedItems.push({
 				ean: input.ean,
 				// The app's ProductResolvedShoppingListItem.sokId is the product's id.
 				sokId: product.id,
-				name: product.name ?? input.name ?? input.ean,
+				name: (input.storeName && input.name) || (product.name ?? input.name ?? input.ean),
 				quantity: input.quantity ?? 1,
 				quantityUnit: input.quantityUnit ?? product.priceUnit ?? "KPL",
 				// Only matters for picked web orders, which this tool never places.
@@ -147,7 +151,9 @@ export function findOnList(
 		// Only a product row's own ean: what a free-text item's products[] link
 		// means is unverified, so it must not hide a product the agent asked for.
 		const same = open.find((item) =>
-			input.ean ? item.ean === input.ean : normalizeName(item.name) === name,
+			input.ean && item.ean
+				? item.ean === input.ean
+				: (!input.ean || input.storeName !== undefined) && normalizeName(item.name) === name,
 		);
 		if (same && !allowDuplicates) {
 			result.alreadyOnList.push({
@@ -341,7 +347,9 @@ export function createShoppingListApi(call: GqlCall) {
 					"search_shopping_list_products): the store is searched by name. Nothing was written.",
 			);
 		}
-		const searches = [...new Set(inputs.flatMap((i) => (i.ean && i.name ? [i.name] : [])))];
+		const searches = [
+			...new Set(inputs.flatMap((i) => (i.ean && i.name ? [i.storeName ?? i.name] : []))),
+		];
 		const products: Product[] = [];
 		for (const query of searches) {
 			const data = await call(

@@ -39,6 +39,14 @@ const ItemInputSchema = z
 				"ean from search_shopping_list_products in the list's store; makes a product item with " +
 					"price and aisle. Give the product name too.",
 			),
+		storeName: z
+			.string()
+			.min(1)
+			.optional()
+			.describe(
+				"With an ean from get_often_bought: its storeName, which the store is searched by, while " +
+					"`name` is what the list shows. A store that lacks the product gets `name` as free text.",
+			),
 		quantity: z.number().positive().optional().describe("Product items only; default 1"),
 		quantityUnit: z
 			.string()
