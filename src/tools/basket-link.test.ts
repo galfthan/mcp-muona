@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { inflateRawSync } from "node:zlib";
 import { basketLink, createBasketProducts } from "../browser/s-kaupat-basket.ts";
+import type { OpenOrder } from "../browser/s-kaupat-orders.ts";
 import type { ShoppingList } from "../browser/s-ostoslista.ts";
 import { type BasketSource, linkOfList } from "./basket-link.ts";
 
@@ -22,7 +23,40 @@ const product = (ean: string, over: Partial<Item> = {}): Item => ({
 	...over,
 });
 
-function source(items: Item[], known: string[], unit = "KPL") {
+type Orders = Record<string, OpenOrder[] | null>;
+
+const order = (
+	date: string,
+	lines: [string, number][],
+	over: Partial<OpenOrder> = {},
+): OpenOrder => ({
+	orderNumber: date,
+	delivery: { date, from: "16:00" },
+	canStillChange: true,
+	contents: {
+		lines: lines.map(([ean, quantity]) => ({
+			name: "",
+			ean,
+			quantity,
+			unit: "KPL",
+			unitPrice: 1,
+			total: quantity,
+		})),
+		fees: [],
+		discounts: [],
+		discountsInPrices: [],
+		priceNotes: [],
+	},
+	...over,
+});
+
+function source(
+	items: Item[],
+	known: string[],
+	orders: Orders = {},
+	numbers: Record<string, string> = {},
+	unit = "KPL",
+) {
 	const asked: string[][] = [];
 	const from: BasketSource = {
 		list: async (id) => ({
@@ -38,7 +72,13 @@ function source(items: Item[], known: string[], unit = "KPL") {
 			asked.push(eans);
 			return eans
 				.filter((ean) => known.includes(ean))
-				.map((ean) => ({ ean, sokId: `s${ean}`, basicQuantityUnit: unit }));
+				.map((ean) => ({ ean, sokId: numbers[ean] ?? `s${ean}`, basicQuantityUnit: unit }));
+		},
+		accounts: () => Object.keys(orders),
+		orders: async (account) => {
+			const found = orders[account];
+			if (!found) throw new Error("not logged in");
+			return found;
 		},
 	};
 	return { from, asked };
@@ -77,7 +117,7 @@ describe("linkOfList", () => {
 			],
 			["11111111", "33333333"],
 		);
-		const result = await linkOfList("l", from);
+		const result = await linkOfList("l", true, from);
 		expect(contents(result.url)).toEqual(["s11111111_3_KPL"]);
 		expect(result.leftOut).toEqual([
 			{ name: "Product 22222222", reason: "not_in_web_store" },
@@ -95,7 +135,7 @@ describe("linkOfList", () => {
 			],
 			["11111111", "22222222"],
 		);
-		const result = await linkOfList("l", from);
+		const result = await linkOfList("l", true, from);
 		expect(asked).toEqual([["11111111"]]);
 		expect(contents(result.url)).toEqual(["s11111111_3_KPL"]);
 		expect(result.collectedSkipped).toBe(1);
@@ -103,15 +143,93 @@ describe("linkOfList", () => {
 
 	test("takes the product of a text item that has one", async () => {
 		const item = { id: "t", name: "milk", products: [{ ean: "11111111", quantity: 2 }] };
-		const result = await linkOfList("l", source([item], ["11111111"]).from);
+		const result = await linkOfList("l", true, source([item], ["11111111"]).from);
 		expect(contents(result.url)).toEqual(["s11111111_2_KPL"]);
 	});
 
 	test("gives no link for a list without products, and asks nothing", async () => {
 		const { from, asked } = source([{ id: "t", name: "apples" }], []);
-		const result = await linkOfList("l", from);
+		const result = await linkOfList("l", true, from);
 		expect(result.url).toBeNull();
 		expect(asked).toEqual([]);
+	});
+});
+
+describe("linkOfList and a placed order", () => {
+	const items = [product("11111111", { quantity: 3 }), product("22222222"), product("33333333")];
+	const known = ["11111111", "22222222", "33333333", "99999999"];
+
+	test("has only what the order lacks, in products and amounts", async () => {
+		const { from } = source(items, known, {
+			main: [
+				order("2026-01-03", [
+					["11111111", 1],
+					["22222222", 2],
+				]),
+			],
+		});
+		const result = await linkOfList("l", true, from);
+		expect(contents(result.url)).toEqual(["s11111111_2_KPL", "s33333333_1_KPL"]);
+		expect(result.alreadyOrdered.map(({ quantity }) => quantity)).toEqual([1, 2]);
+		expect(result.order?.orderNumber).toBe("2026-01-03");
+		expect(result.ordersChecked).toBe(true);
+	});
+
+	test("knows a product the order has under another EAN", async () => {
+		const orders = { main: [order("2026-01-03", [["99999999", 1]])] };
+		const { from } = source([product("22222222")], known, orders, {
+			"22222222": "7",
+			"99999999": "7",
+		});
+		const result = await linkOfList("l", true, from);
+		expect(result.url).toBeNull();
+		expect(result.alreadyOrdered).toHaveLength(1);
+	});
+
+	test("knows a product by the store's own name, under another number", async () => {
+		const orders = { main: [order("2026-01-03", [["99999999", 1]])] };
+		const { from } = source([product("22222222", { quantity: 3 })], known, orders);
+		const named: typeof from = {
+			...from,
+			products: async (storeId, eans) =>
+				(await from.products(storeId, eans)).map((found) => ({
+					...found,
+					name: found.ean === "99999999" ? "Test milk 1 l" : "Test milk 1 L",
+				})),
+		};
+		const result = await linkOfList("l", true, named);
+		expect(contents(result.url)).toEqual(["s22222222_2_KPL"]);
+	});
+
+	test("compares with the next order that can be changed, whoever's it is", async () => {
+		const { from } = source([product("11111111"), product("22222222")], known, {
+			main: [
+				order("2026-01-01", [["22222222", 1]], { canStillChange: false }),
+				order("2026-01-05", [["22222222", 1]]),
+			],
+			second: [order("2026-01-02", [["11111111", 1]])],
+		});
+		const result = await linkOfList("l", true, from);
+		expect(result.order?.orderNumber).toBe("2026-01-02");
+		expect(contents(result.url)).toEqual(["s22222222_1_KPL"]);
+	});
+
+	test("says so when orders could not be read, and gives the whole list", async () => {
+		const noLogin = await linkOfList("l", true, source(items, known, { main: null }).from);
+		const unread = order("2026-01-02", [], { contents: undefined });
+		const noLines = await linkOfList("l", true, source(items, known, { main: [unread] }).from);
+		for (const result of [noLogin, noLines]) {
+			expect(result.ordersChecked).toBe(false);
+			expect(result.order).toBeNull();
+			expect(contents(result.url)).toHaveLength(3);
+		}
+	});
+
+	test("gives the whole list when asked to, without asking for orders", async () => {
+		const { from } = source(items, known, { main: [order("2026-01-03", [["11111111", 3]])] });
+		const result = await linkOfList("l", false, from);
+		expect(contents(result.url)).toHaveLength(3);
+		expect(result.ordersChecked).toBeNull();
 	});
 });
 
